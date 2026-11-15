@@ -5,7 +5,9 @@ import '../auth/auth_service.dart';
 import '../services/property_service.dart';
 import '../services/property_payment_details.dart';
 import '../services/landlord_payment_review_repository.dart';
+import '../services/landlord_payment_history_repository.dart';
 import 'landlord/landlord_payment_review_screen.dart';
+import 'landlord/landlord_payment_history_screen.dart';
 import 'landlord/monthly_billing_screen.dart';
 import 'landlord/property_details_screen.dart';
 
@@ -38,6 +40,8 @@ class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
   final PropertyService _propertyService = PropertyService();
   final LandlordPaymentReviewRepository _paymentReviewRepository =
       FirebaseLandlordPaymentReviewRepository();
+  final LandlordPaymentHistoryRepository _paymentHistoryRepository =
+      FirebaseLandlordPaymentHistoryRepository();
 
   // ───────────────────────── ADD PROPERTY DIALOG ─────────────────────────
 
@@ -673,7 +677,8 @@ class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
           0 => 'Properties & Rooms',
           1 => 'Join Requests',
           2 => 'Monthly Billing',
-          _ => 'Payment Review',
+          3 => 'Payment Review',
+          _ => 'Payment History',
         }),
         actions: [
           IconButton(
@@ -687,7 +692,10 @@ class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
         0 => _buildPropertiesTab(),
         1 => _buildJoinRequestsTab(),
         2 => MonthlyBillingScreen(repository: _propertyService),
-        _ => LandlordPaymentReviewScreen(repository: _paymentReviewRepository),
+        3 => LandlordPaymentReviewScreen(repository: _paymentReviewRepository),
+        _ => LandlordPaymentHistoryScreen(
+          repository: _paymentHistoryRepository,
+        ),
       },
       floatingActionButton: _currentIndex == 0
           ? FloatingActionButton.extended(
@@ -718,7 +726,12 @@ class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
           NavigationDestination(
             icon: Icon(Icons.fact_check_outlined),
             selectedIcon: Icon(Icons.fact_check),
-            label: 'Payments',
+            label: 'Review',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.history_outlined),
+            selectedIcon: Icon(Icons.history),
+            label: 'History',
           ),
         ],
       ),

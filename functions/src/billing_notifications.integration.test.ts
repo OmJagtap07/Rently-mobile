@@ -31,6 +31,7 @@ jest.setTimeout(30000);
 let db: Firestore;
 
 const landlordIds: string[] = [];
+const propertyIds: string[] = [];
 const leaseIds: string[] = [];
 const rentChargeIds: string[] = [];
 const notificationIds: string[] = [];
@@ -76,6 +77,9 @@ async function clearTestDocuments(): Promise<void> {
   }
   for (const leaseId of leaseIds.splice(0)) {
     await db.collection("leases").doc(leaseId).delete();
+  }
+  for (const propertyId of propertyIds.splice(0)) {
+    await db.collection("properties").doc(propertyId).delete();
   }
   for (const landlordId of landlordIds.splice(0)) {
     await db.collection("users").doc(landlordId).delete();
@@ -222,13 +226,20 @@ describe("1st tenant bill notification", () => {
       const currentBillId = `billing-charge-${randomUUID()}`;
       const priorMonthBillId = `billing-charge-${randomUUID()}`;
       const draftBillId = `billing-charge-${randomUUID()}`;
+      const propertyId = `billing-property-${randomUUID()}`;
+      const landlordId = `billing-landlord-${randomUUID()}`;
+      propertyIds.push(propertyId);
+      landlordIds.push(landlordId);
       rentChargeIds.push(currentBillId, priorMonthBillId, draftBillId);
       await db.collection("users").doc(tenantId).set({role: "tenant"});
       await Promise.all([
+        db.collection("properties").doc(propertyId).set({landlordId}),
         db.collection("rentCharges").doc(currentBillId).set({
           status: "finalized",
           billingMonth: "2026-11",
           tenantId,
+          landlordId,
+          propertyId,
           total: 123450,
         }),
         db.collection("rentCharges").doc(priorMonthBillId).set({
@@ -261,6 +272,8 @@ describe("1st tenant bill notification", () => {
         db.collection("notificationDeliveries").doc(notificationId).get(),
       ]);
       expect(currentBill.get("status")).toBe("due");
+      expect((await db.collection("properties").doc(propertyId).get())
+        .get("financialRevision")).toBe(1);
       expect(priorMonthBill.get("status")).toBe("finalized");
       expect(draftBill.get("status")).toBe("draft");
       const priorMonthNotificationId = stableId("rent_due", priorMonthBillId);
@@ -291,11 +304,16 @@ describe("1st tenant bill notification", () => {
 
   it("selects the scheduled billing month in UTC", async () => {
     const tenantId = `billing-tenant-${randomUUID()}`;
+    const landlordId = `billing-landlord-${randomUUID()}`;
+    const propertyId = `billing-property-${randomUUID()}`;
     userIds.push(tenantId);
+    landlordIds.push(landlordId);
+    propertyIds.push(propertyId);
     const utcMarchBillId = `billing-charge-${randomUUID()}`;
     const utcAprilBillId = `billing-charge-${randomUUID()}`;
     rentChargeIds.push(utcMarchBillId, utcAprilBillId);
     await Promise.all([
+      db.collection("properties").doc(propertyId).set({landlordId}),
       db.collection("rentCharges").doc(utcMarchBillId).set({
         status: "finalized",
         billingMonth: "2026-03",
@@ -306,6 +324,8 @@ describe("1st tenant bill notification", () => {
         status: "finalized",
         billingMonth: "2026-04",
         tenantId,
+        landlordId,
+        propertyId,
         total: 200,
       }),
     ]);
@@ -316,6 +336,8 @@ describe("1st tenant bill notification", () => {
       .get("status")).toBe("finalized");
     expect((await db.collection("rentCharges").doc(utcAprilBillId).get())
       .get("status")).toBe("due");
+    expect((await db.collection("properties").doc(propertyId).get())
+      .get("financialRevision")).toBe(1);
     const aprilNotificationId = stableId("rent_due", utcAprilBillId);
     notificationIds.push(aprilNotificationId);
     expect(await db.collection("notifications")

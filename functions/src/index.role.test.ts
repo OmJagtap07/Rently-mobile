@@ -7,6 +7,7 @@ import {
   finalizeRentCharge,
   preparePaymentProofUpload,
   resolveJoinCode,
+  saveRentChargeDraft,
   verifyUpiPayment,
 } from "./index";
 import type {CallableRequest} from "firebase-functions/v2/https";
@@ -20,6 +21,7 @@ const wrapped = {
   finalizeRentCharge: testEnv.wrap(finalizeRentCharge),
   preparePaymentProofUpload: testEnv.wrap(preparePaymentProofUpload),
   resolveJoinCode: testEnv.wrap(resolveJoinCode),
+  saveRentChargeDraft: testEnv.wrap(saveRentChargeDraft),
   verifyUpiPayment: testEnv.wrap(verifyUpiPayment),
 };
 
@@ -114,6 +116,27 @@ describe("callable role authorization", () => {
   it("rejects unauthenticated rent-charge finalization", async () => {
     await expect(
       wrapped.finalizeRentCharge({...request("landlord"), auth: undefined}),
+    ).rejects.toThrow("User must be authenticated.");
+  });
+
+  it("allows landlords to reach draft validation", async () => {
+    await expect(
+      wrapped.saveRentChargeDraft(request("landlord")),
+    ).rejects.toThrow("leaseId is required.");
+  });
+
+  it("denies tenants from saving rent-charge drafts", async () => {
+    await expect(
+      wrapped.saveRentChargeDraft(request("tenant")),
+    ).rejects.toThrow("Only landlords can perform this action.");
+  });
+
+  it("rejects unauthenticated draft saves", async () => {
+    await expect(
+      wrapped.saveRentChargeDraft({
+        ...request("landlord"),
+        auth: undefined,
+      }),
     ).rejects.toThrow("User must be authenticated.");
   });
 

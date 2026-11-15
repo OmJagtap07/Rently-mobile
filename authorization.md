@@ -1,9 +1,9 @@
 # Rently 2.0 — Authorization Model (Phase 2, Frozen)
 
 **Status:** Frozen for implementation
-**Version:** 1.3 — approved UPI payment defaults
-**Date:** 12 November 2026
-**Depends on:** `schema.md` v1.5
+**Version:** 1.7 — fixed India reporting timezone policy
+**Date:** 14 November 2026
+**Depends on:** `schema.md` v1.10
 **Precedes:** `cloud-functions.md`, `firestore.rules`
 
 ---
@@ -194,17 +194,70 @@ requires a trimmed 10–500 character explanation, which alone is retained and
 shown with the selected reason to the tenant. A rejection alone must not
 assign or imply a fraud label.
 
+For all property financial reports, the centrally defined IANA reporting
+timezone is `Asia/Kolkata` (India Standard Time, UTC+05:30); it is an
+application/backend policy, not property data. Do not use device-local or
+server-local time.
+
+Use `submittedAt` to group payments into the `Asia/Kolkata` calendar month.
+Only `status == 'verified'` payments count as collected. Report
+`pending_verification` separately with both count and nominal `totalPaid`
+amount; pending and rejected attempts do not reduce outstanding. `reviewedAt`
+is the landlord's decision time and does not determine collection month. A
+November submission verified in December remains attributed to November, and
+each replacement attempt has its own payment record and submission date.
+Convert the start of the requested IST month and the next IST month to UTC
+instants, then query `submittedAt` over `[start, end)`. Do not group by UTC
+calendar month.
+
+Count each finalized rent charge once by `billingMonth` using its current
+effective total, including later lifecycle states; exclude drafts and do not
+count adjustments separately. Outstanding is current bill total less linked
+verified `totalPaid`, floored at zero and grouped by `billingMonth`. A bill is
+overdue for reporting only when outstanding is positive and its `dueDate` is
+earlier than the current UTC date; do not rely solely on stored bill status.
+Archived expenses remain included and use the approved original-period
+anchors. Reports are on-demand and cursor-paginated, without report snapshots;
+net property cash flow is excluded. These read/report rules do not grant
+clients additional write access.
+
 ---
 
 ## 8. `expenses`
 
 | Operation | Landlord | Tenant |
 |---|---|---|
-| Create / Read / Update (own-property) | 🟢 | — |
-| Archive (`status → 'archived'`) | 🟢 | — |
-| Hard delete | — | — |
+| Read own expenses and their audit events | 🟢 | — |
+| Create through `createExpense` | 🔒 | — |
+| Correct through `correctExpense` | 🔒 | — |
+| Archive / unarchive through their dedicated callables | 🔒 | — |
+| Direct client create, update, or delete of expenses or audit events | — | — |
 
-No cross-document consequences, so still entirely 🟢 — but hard delete is removed and replaced with the same soft-delete pattern as `properties`/`leases`, so `expenses` no longer contradicts schema.md §0's "nothing is ever hard-deleted" rule (a real inconsistency flagged in review).
+Client reads are limited to expenses whose denormalized `landlordId` matches
+the authenticated landlord and whose referenced property is owned by that
+landlord. Audit-event reads are limited to the events beneath those readable
+expenses. Tenants have no expense or expense-audit access.
+
+Firestore Rules must deny all client writes to `expenses` and
+`expenses/{expenseId}/auditEvents`; trusted backend operations using the Admin
+SDK are the only write path. Each callable authenticates the landlord role.
+Existing-expense operations verify both the expense `landlordId` and
+referenced property owner; `createExpense` verifies property ownership before
+setting `landlordId`. No operation relies on a current lease, tenant, or unit
+occupant.
+
+Expense creation, correction, archive, and unarchive are distinct trusted
+operations. Corrections require an immutable before/after audit event, and
+archive/unarchive each require their own event. Hard deletion remains denied.
+`createExpense` atomically creates the expense and its immutable version-0
+creation event; only that event omits `before`. Archived expenses remain part
+of historical reports. Reports count the current effective expense once and
+group it by the month containing its immutable anchor: `after.date` from the
+creation event for new expenses, or `before.date` from the first actual
+correction event for pre-deployment expenses; do not fabricate a migration
+event. Until a legacy expense has a correction event, use its current `date`;
+later date corrections and
+archive/unarchive events do not change the anchor.
 
 ---
 
@@ -271,6 +324,17 @@ Scheduled:
 - **RESOLVED:** `users` document creation and role assignment are both 🔒, handled atomically by `completeOnboarding()` (§1, cloud-functions.md §2) — this closes the role/custom-claim circularity (need a role to call a function that assigns a role) that existed in v1.0 of this document.
 
 ## 12. Changelog
+
+**v1.7** (fixed India reporting timezone policy):
+- Set `Asia/Kolkata` as the centrally defined timezone for all property financial reporting without changing property authorization or schema fields.
+
+**v1.5** (expense creation reporting-period anchor contract):
+- Required `createExpense` to create the expense and its immutable version-0 creation event atomically.
+- Clarified that the creation event omits `before`; client write restrictions remain unchanged.
+
+**v1.4** (approved expense correction audit contract):
+- Restricted expense creation and all mutations to trusted backend callables.
+- Limited client reads to the owning landlord and denied client writes to expenses and their audit events.
 
 **v1.3** (approved UPI payment defaults):
 - Added upload format/size limits and independent 10-minute upload-permission and 15-minute intent expiries.

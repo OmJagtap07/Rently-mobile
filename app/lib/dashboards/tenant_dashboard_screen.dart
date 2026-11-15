@@ -5,6 +5,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 
 import '../auth/auth_service.dart';
 import '../services/property_service.dart';
+import 'tenant/tenant_payment_history_screen.dart';
 import 'tenant/tenant_billing_screen.dart';
 import '../widgets/property_upi_payment_info_card.dart';
 
@@ -580,6 +581,15 @@ class _TenantDashboardScreenState extends State<TenantDashboardScreen> {
             tooltip: 'Rent Bills',
             onPressed: () => Navigator.of(context).push(
               MaterialPageRoute<void>(builder: (_) => TenantBillingScreen()),
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.history),
+            tooltip: 'Payment History',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => TenantPaymentHistoryScreen(),
+              ),
             ),
           ),
           IconButton(

@@ -1,8 +1,8 @@
 # Rently 2.0 — Firestore Schema (Phase 1, Frozen)
 
 **Status:** Frozen for implementation
-**Version:** 1.5 — approved UPI payment defaults and upload lifecycle claims
-**Date:** 12 November 2026
+**Version:** 1.10 — trusted rent-charge draft writes
+**Date:** 15 November 2026
 **Scope:** New Firebase project. Does not migrate the existing `transactions`/`tenants` collections from the current web app (see Phase 0 audit — those collections lack the relational structure needed here).
 
 ---
@@ -56,7 +56,12 @@
 | joinCode | string | yes | unique, tenant-facing code used to find/apply to this property |
 | status | enum: `active` \| `archived` | yes | soft-delete only |
 | lateFineConfig | map, see §6 | no | property-level default; a lease may override |
+| financialRevision | non-negative safe integer | yes for new properties | Starts at `0`; legacy properties without this field are treated as revision `0`. Incremented atomically by trusted backend transactions for every mutation that changes financial report inputs; clients cannot write it. |
 | createdAt / updatedAt | Timestamp | yes | |
+
+`financialRevision` is the cross-page consistency marker for financial reports.
+Missing legacy values mean `0`; present values must be safe non-negative
+integers. It is not a report snapshot and does not contain financial data.
 
 **Relationships:** `units`, `joinRequests`, `leases`, `expenses` all reference `propertyId`.
 
@@ -150,8 +155,8 @@ Using a deterministic ID instead of an auto-ID prevents a landlord from accident
 | leaseId | string (ref → leases) | yes | |
 | tenantId, landlordId, propertyId, unitId | string | yes | denormalized from the lease at creation time |
 | billingMonth | string `YYYY-MM` | yes | duplicate of the ID's month part, for querying |
-| lineItems | array of `{ type, label, amount }` | yes | `type` ∈ `rent`\|`electricity`\|`maintenance`\|`other`; `amount` in paise. Multiple `other` entries allowed. |
-| subtotal | integer (paise) | yes | sum of `lineItems` at finalize time. **Immutable once finalized** — this is the original bill, never touched by fines or adjustments. |
+| lineItems | array of `{ type, label, amount }` | yes | `type` ∈ `rent`\|`electricity`\|`maintenance`\|`other`; `amount` in paise. Multiple `other` entries allowed. Draft writes use the landlord-only `saveRentChargeDraft()` callable. |
+| subtotal | integer (paise) | yes | Server-calculated sum of `lineItems` on draft creation/edit and revalidated at finalization. **Immutable once finalized** — this is the original bill, never touched by fines or adjustments. |
 | lateFineTotal | integer (paise) | yes | sum of applied fines (see §6.2); defaults to 0; updated only by `applyManualFine()` / the scheduled auto-fine job |
 | adjustmentTotal | integer (paise) | yes | sum of applied adjustments, can be negative (see §6.3); defaults to 0; updated only by `applyAdjustment()` |
 | total | integer (paise) | yes | **`subtotal + lateFineTotal + adjustmentTotal`** — the current amount payable. Recomputed transactionally by whichever function (`applyManualFine()`, the auto-fine job, or `applyAdjustment()`) touches `lateFineTotal` or `adjustmentTotal`; never written directly by a client. |
@@ -175,9 +180,10 @@ draft ──finalize──▶ finalized ──(dueDate reached)──▶ due ─
                                                                 paid
 ```
 
-- `draft` → `finalized`: 🔒 `finalizeRentCharge()` only — not a direct field edit. The function validates lease is active, landlord owns it, billing month is valid, `subtotal` matches `lineItems`, and no charge already exists for that lease/month (the composite ID makes this last check nearly free) before locking `lineItems`/`subtotal`.
+- Draft creation/editing: 🔒 `saveRentChargeDraft()` only. It validates the authenticated landlord's active lease and linked property, tenant, and occupied unit, validates line items, recalculates totals, and increments `financialRevision` atomically. Direct client rent-charge writes and direct client revision updates are denied.
+- `draft` → `finalized`: 🔒 `finalizeRentCharge()` only — not a direct field edit. The function validates lease is active, landlord owns it, billing month is valid, and `subtotal` matches `lineItems` before locking `lineItems`/`subtotal`.
 - `finalized`/`due`/`overdue` → `lineItems`/`subtotal` are permanently locked. `lateFineTotal`/`adjustmentTotal`/`total` can still move, but only via 🔒 `applyManualFine()` / the scheduled auto-fine job / `applyAdjustment()` — never a direct field write. This satisfies the "no silent rewrite of finalized bills" rule while still allowing the *current amount due* to change.
-- **`applyAdjustment()` is only callable while status is `finalized`, `due`, or `overdue`.** It is blocked once a UPI proof is submitted and the bill reaches `payment_pending` (the payment attempt claims a specific total, which must not shift underneath it) and blocked at `paid` (use a future refund/credit mechanism instead, never rewrite a paid bill's history). `draft` doesn't need adjustments — just edit the draft directly.
+- **`applyAdjustment()` is only callable while status is `finalized`, `due`, or `overdue`.** It is blocked once a UPI proof is submitted and the bill reaches `payment_pending` (the payment attempt claims a specific total, which must not shift underneath it) and blocked at `paid` (use a future refund/credit mechanism instead, never rewrite a paid bill's history). Draft changes go through `saveRentChargeDraft()`.
 - `due` → `overdue` and `finalized` → `due`: transitioned by scheduled backend job (Phase 10), not the client.
 - `payment_pending` → `paid` or back to `overdue`/`due` (on rejection) is driven by 🔒 `verifyUpiPayment()` (§7), not set directly by the client.
 
@@ -251,8 +257,8 @@ and creates a new immutable history record.
 | upiIdSnapshot | string | yes | Immutable property UPI ID at submission time. |
 | upiDisplayNameSnapshot | string | yes | Immutable configured recipient name at submission time. Rently does not independently verify identity. |
 | idempotencyKey | string (UUID) | yes | Client-generated UUID and payment document ID; reused only to retry the same submission. |
-| submittedAt | Timestamp | yes | Server timestamp. |
-| reviewedAt | Timestamp | no | Server timestamp set on approval or rejection. |
+| submittedAt | Timestamp | yes | Server timestamp when the tenant submits the UTR and proof; verified and pending payments are attributed to the `Asia/Kolkata` calendar month containing this timestamp. |
+| reviewedAt | Timestamp | no | Server timestamp when the landlord makes the verification decision, whether approval or rejection; not the collection date. |
 | reviewedBy | string (ref → users) | no | Owning landlord who approved or rejected. |
 | rejectionReasonCode | enum | no | Required when `status == rejected`: `old_or_used_screenshot`, `blurry_or_unreadable_screenshot`, `incomplete_amount`, `incorrect_utr`, `payment_not_received`, `screenshot_bill_mismatch`, or `other`. Their exact labels are respectively “Old or previously used screenshot”, “Blurry or unreadable screenshot”, “Payment amount is incomplete”, “Incorrect UTR/reference number”, “Payment not received in landlord's account”, “Screenshot does not match this rent bill”, and “Other”. |
 | rejectionReason | string | no | Required when rejected; exact canonical label corresponding to `rejectionReasonCode`. |
@@ -263,6 +269,46 @@ and creates a new immutable history record.
 All monetary fields are safe integers in paise. The server requires
 `amountDue == rentCharges.total`, `gatewayFee == 0`, and
 `totalPaid == amountDue`; clients cannot supply or update these values.
+
+**Reporting semantics (no payment fields added):** Rently uses the centrally
+defined IANA timezone `Asia/Kolkata` (India Standard Time, UTC+05:30) for all
+property financial reports. This is an application/backend reporting policy,
+not property data; do not use device-local or server-local time.
+
+Payment attribution uses `submittedAt`. Only `verified` payments count as
+collected, grouped by the `Asia/Kolkata` calendar month containing
+`submittedAt`, even if landlord approval (`reviewedAt`) occurs later. A
+November submission verified in December remains attributed to November.
+`reviewedAt` records the landlord's decision and does not determine the
+collection month. Report `pending_verification` payments separately by that
+same month, including both count and nominal amount (sum of `totalPaid`); they
+never count as collected or reduce outstanding balances. Rejected payments
+never count as collected. Each replacement attempt is a separate payment
+record with its own `submittedAt`. No payment-timezone snapshot is needed or
+added. This frozen schema has no `verifiedAt` field and no `failed` payment
+status.
+
+For payment report queries, convert the start of the requested
+`Asia/Kolkata` month and the start of the next month to UTC instants, then
+query `submittedAt` over the half-open interval `[start, end)`. Do not group
+collections by UTC calendar month.
+
+Count a rent charge as billed only if it was finalized, exactly once across its
+later lifecycle statuses, grouped by `billingMonth` and using its current
+effective `total` (which already includes `lateFineTotal` and
+`adjustmentTotal`). Exclude drafts and do not add adjustments a second time.
+Outstanding balance is the positive remainder, if any, of current bill `total`
+less the sum of linked verified payments' `totalPaid`, grouped by
+`billingMonth`; pending and rejected attempts do not reduce it. A bill is
+overdue for reporting when that balance is positive and its `dueDate` is
+earlier than the current UTC date. Do not rely solely on stored bill status.
+Reporting does not itself change the rent-charge status.
+
+Reports are on-demand and cursor-paginated; report snapshots are out of scope.
+Net property cash flow is outside the approved reporting scope.
+Archived expenses remain included and each current effective expense is
+counted once in the original reporting period under the expense anchor rules
+below.
 
 **Lifecycle:** payment documents are created only by `createUpiPayment()`.
 `pending_verification` transitions once to `verified` or `rejected` through
@@ -383,7 +429,7 @@ re-check that no verified payment references the asset.
 
 ## 8. `expenses`
 
-**Document ID:** auto-generated
+**Document ID:** UUID from the normalized create idempotency key
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
@@ -391,12 +437,67 @@ re-check that no verified payment references the asset.
 | landlordId | string | yes | denormalized |
 | category | string | yes | e.g. `repair`, `staff`, `utility` |
 | description | string | no | |
-| amount | integer (paise) | yes | |
+| amount | signed safe integer (paise) | yes | Negative values represent credits or reductions; no schema-level minimum is imposed. |
 | date | string `YYYY-MM-DD` | yes | |
 | status | enum: `active` \| `archived` | yes | soft-delete, consistent with §0's "nothing is ever hard-deleted" rule and matching the pattern already used by `properties`/`leases` |
 | createdAt / updatedAt | Timestamp | yes | |
+| version | integer | yes for new documents | Non-negative safe integer; starts at `0` and increments once for every correction, archive, or unarchive event. A legacy document without this field has logical version `0` and is not backfilled until its first audited mutation. |
 
-Kept deliberately simple/flat otherwise — nothing in the source docs asks for anything more structured here.
+Expense creation and all later writes are performed by trusted backend
+operations. A newly created expense starts at version `0` and receives a
+`creation` audit event at version `0` in the same transaction. Existing
+expenses remain unchanged as the initial migration baseline. No historical
+audit events are fabricated.
+
+### 8.1 Expense audit events
+
+The canonical append-only audit path is
+`expenses/{expenseId}/auditEvents/{idempotencyKey}`. Event document IDs are
+lowercase UUID idempotency keys, unique within the expense.
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| expenseId | string | yes | Must equal the parent expense document ID. |
+| eventType | enum: `creation` \| `correction` \| `archive` \| `unarchive` | yes | The committed operation. |
+| actorId | string | yes | Authenticated landlord UID. |
+| createdAt | Timestamp | yes | Server-generated operation time; never client supplied. |
+| reason | string | correction only | Mandatory, non-empty after trimming for corrections; omitted for creation/archive/unarchive. |
+| before | map | correction/archive/unarchive | Complete expense document snapshot immediately before the operation; omitted for creation. |
+| after | map | yes | Complete expense document snapshot immediately after the operation, including its version and `updatedAt`. |
+| version | integer | yes | Creation event is version `0`; each later event increments the parent and event version once. |
+| idempotencyKey | string (UUID) | yes | Lowercase normalized key; must equal the event document ID. |
+
+Snapshots preserve every field present on the effective expense, including
+optional and legacy fields. A creation event has no `before` snapshot and its
+`after` snapshot is the initial expense. A legacy `before` snapshot may omit
+`version`; that omission represents logical version `0`. Newly created
+expenses have a creation event at version `0`; their first subsequent
+correction/archive/unarchive event is version `1`. A legacy expense has no
+fabricated creation event; its first audited mutation is version `1`, even
+though a later first correction may have a higher version after archive or
+unarchive events. Audit events are immutable and may not be updated or
+deleted by clients or backend operations.
+
+Corrections may restate `category`, `description`, `amount`, or `date`, but
+must preserve `propertyId`, `landlordId`, `status`, and `createdAt`. Amounts
+remain integer paise; dates remain `YYYY-MM-DD`. The immutable original
+reporting-period anchor is:
+
+- `after.date` in the `creation` event for expenses created through this
+  workflow;
+- `before.date` in the first actual `correction` event for expenses that
+  existed before deployment. Select that event by its lowest correction
+  version; do not fabricate a migration event.
+
+Until a legacy expense has a correction event, its current `date` is the
+baseline anchor. Later date corrections never change the anchor. Archive and
+unarchive events do not change it. Monthly reports group the effective
+expense by the month containing this anchor date.
+
+Archive and unarchive are separate operations and event types. They change
+only `status` (`active` to `archived`, or `archived` to `active`) and the
+version/`updatedAt`; each records complete before/after snapshots. Archived
+expenses remain included in historical reports.
 
 ---
 
@@ -491,6 +592,28 @@ server-mediated upload endpoint; direct client-to-Cloudinary signatures are
 prohibited.
 
 ## 12. Changelog
+
+**Phase 5D reporting policy clarification (2026-11-13; schema shape unchanged):**
+- Distinguished submission-based collection attribution (`submittedAt`) from
+  the landlord decision time (`reviewedAt`); did not add `verifiedAt` or a
+  `failed` payment status.
+- Defined report treatment of billed rent, verified collections, pending
+  payments, outstanding balances, overdue balances, and archived expenses.
+- Required auditable expense corrections while leaving their storage contract
+  open for design.
+
+**v1.9** (fixed India reporting timezone policy; schema shape unchanged):
+- Set `Asia/Kolkata` as the centrally defined timezone for all property financial reporting.
+- Defined submitted-month attribution for verified and pending payments without adding timezone fields or migration requirements.
+
+**v1.7** (expense creation reporting-period anchor contract):
+- Added an immutable version-0 `creation` audit event with an initial `after` snapshot and no `before` snapshot.
+- Defined new-expense and legacy-expense reporting-period anchors without fabricating migration events; clarified that legacy first corrections can follow earlier archive/unarchive versions.
+
+**v1.6** (approved expense correction audit contract):
+- Added `expenses.version` and the immutable `expenses/{expenseId}/auditEvents/{idempotencyKey}` contract for corrections, archive, and unarchive.
+- Use the normalized create idempotency UUID as the document ID for new expenses.
+- Defined version-0 migration baselines without backfilling or fabricating legacy history, and anchored corrected expenses to their original reporting period.
 
 **v1.5** (approved UPI payment defaults):
 - Set proof formats and 5 MB maximum, separate 10-minute upload permission and 15-minute intent expiries, and five-attempt exponential cleanup retry policy (§7–§7.3).

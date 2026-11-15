@@ -3,12 +3,18 @@ import 'package:app/services/property_service.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_firestore_platform_interface/cloud_firestore_platform_interface.dart'
     as firestore_platform;
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_core_platform_interface/firebase_core_platform_interface.dart'
     as core_platform;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 late _RecordingFirestorePlatform firestore;
+late _RecordingFunctions _functions;
+
+const _functionsCallChannelName =
+    'dev.flutter.pigeon.cloud_functions_platform_interface.CloudFunctionsHostApi.call';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -26,12 +32,26 @@ void main() {
     );
     firestore = _RecordingFirestorePlatform(appInstance: Firebase.app());
     firestore_platform.FirebaseFirestorePlatform.instance = firestore;
+    _functions = _RecordingFunctions();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMessageHandler(_functionsCallChannelName, (message) async {
+          final request = const StandardMessageCodec().decodeMessage(message);
+          final response = await _functions.handleCall(request);
+          return const StandardMessageCodec().encodeMessage(response);
+        });
   });
 
   setUp(() {
     firestore.documents.clear();
     firestore.operations.clear();
     firestore.documentWrites.clear();
+    _functions.calls.clear();
+    _functions.error = null;
+  });
+
+  tearDownAll(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMessageHandler(_functionsCallChannelName, null);
   });
 
   group('PropertyService property UPI configuration', () {
@@ -54,116 +74,100 @@ void main() {
         firestore.documentWrites['properties/generated-id']?['upiQrImageUrl'],
         'https://Images.Example.com:8443/qr.png?size=large&format=png#preview',
       );
+      expect(
+        firestore
+            .documentWrites['properties/generated-id']?['financialRevision'],
+        0,
+      );
     });
   });
 
-  group('PropertyService.saveDraft transaction', () {
+  group('PropertyService.saveDraft callable', () {
+    test('sends validated draft fields and expected timestamp', () async {
+      _functions.response = {'rentChargeId': 'lease-1_2026-11'};
+
+      final id = await _service().saveDraft(
+        lease: _lease,
+        billingMonth: '2026-11',
+        lineItems: _editedItems,
+        expectedUpdatedAt: Timestamp(10, 123),
+      );
+
+      expect(id, 'lease-1_2026-11');
+      expect(_functions.calls, hasLength(1));
+      expect(_functions.calls.single.name, 'saveRentChargeDraft');
+      expect(_functions.calls.single.data, {
+        'leaseId': 'lease-1',
+        'billingMonth': '2026-11',
+        'lineItems': [
+          {'type': 'rent', 'label': 'Rent', 'amount': 1250},
+        ],
+        'expectedUpdatedAt': {'seconds': 10, 'nanoseconds': 123},
+      });
+      expect(firestore.operations, isEmpty);
+    });
+
     test(
-      'rejects a stale updatedAt without overwriting newer bill data',
+      'sends null expectedUpdatedAt for an idempotent create retry',
       () async {
-        final newerBill = _draft(updatedAt: Timestamp(11, 0), amount: 1500);
-        firestore.documents['rentCharges/lease-1_2026-11'] = newerBill;
-        firestore.documents['leases/lease-1'] = _activeLease();
+        _functions.response = {'rentChargeId': 'lease-1_2026-11'};
 
-        await expectLater(
-          _service().saveDraft(
-            lease: _lease,
-            billingMonth: '2026-11',
-            lineItems: _editedItems,
-            expectedUpdatedAt: Timestamp(10, 0),
-          ),
-          throwsA(
-            isA<StateError>().having(
-              (error) => error.message,
-              'message',
-              contains('changed since it was opened'),
-            ),
-          ),
+        await _service().saveDraft(
+          lease: _lease,
+          billingMonth: '2026-11',
+          lineItems: _editedItems,
+          expectedUpdatedAt: null,
         );
 
-        expect(firestore.operations, [
-          'read:rentCharges/lease-1_2026-11',
-          'read:leases/lease-1',
-        ]);
-        expect(
-          firestore.documents['rentCharges/lease-1_2026-11']!['lineItems'],
-          newerBill['lineItems'],
-        );
-        expect(
-          firestore.documents['rentCharges/lease-1_2026-11']!['updatedAt'],
-          Timestamp(11, 0),
-        );
+        expect(_functions.calls.single.data['expectedUpdatedAt'], isNull);
       },
     );
 
-    test(
-      'allows an edit when updatedAt matches and reads before writing',
-      () async {
-        firestore.documents['rentCharges/lease-1_2026-11'] = _draft(
-          updatedAt: Timestamp(10, 0),
-          amount: 1000,
-        );
-        firestore.documents['leases/lease-1'] = _activeLease();
+    test('reports stale draft conflicts clearly', () async {
+      _functions.error = FirebaseFunctionsException(
+        code: 'failed-precondition',
+        message: 'This draft changed since it was opened.',
+      );
 
-        final id = await _service().saveDraft(
+      await expectLater(
+        _service().saveDraft(
           lease: _lease,
           billingMonth: '2026-11',
           lineItems: _editedItems,
           expectedUpdatedAt: Timestamp(10, 0),
-        );
-
-        expect(id, 'lease-1_2026-11');
-        expect(firestore.operations, [
-          'read:rentCharges/lease-1_2026-11',
-          'read:leases/lease-1',
-          'write:rentCharges/lease-1_2026-11',
-        ]);
-        expect(firestore.transaction!.writes, hasLength(1));
-        expect(
-          firestore.transaction!.writes.single.keys.map(
-            (field) => field.components.join('.'),
+        ),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            contains('Reload it before saving'),
           ),
-          containsAll(['lineItems', 'subtotal', 'total', 'updatedAt']),
-        );
-      },
-    );
+        ),
+      );
+    });
 
-    test(
-      'rejects saving when the lease is inactive before the transaction',
-      () async {
-        firestore.documents['rentCharges/lease-1_2026-11'] = _draft(
-          updatedAt: Timestamp(10, 0),
-          amount: 1000,
-        );
-        firestore.documents['leases/lease-1'] = _activeLease(status: 'ended');
+    test('reports permission failures clearly', () async {
+      _functions.error = FirebaseFunctionsException(
+        code: 'permission-denied',
+        message: 'Not authorized.',
+      );
 
-        await expectLater(
-          _service().saveDraft(
-            lease: _lease,
-            billingMonth: '2026-11',
-            lineItems: _editedItems,
-            expectedUpdatedAt: Timestamp(10, 0),
+      await expectLater(
+        _service().saveDraft(
+          lease: _lease,
+          billingMonth: '2026-11',
+          lineItems: _editedItems,
+          expectedUpdatedAt: null,
+        ),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            contains('not authorized'),
           ),
-          throwsA(
-            isA<StateError>().having(
-              (error) => error.message,
-              'message',
-              contains('lease is no longer active'),
-            ),
-          ),
-        );
-
-        expect(firestore.operations, [
-          'read:rentCharges/lease-1_2026-11',
-          'read:leases/lease-1',
-        ]);
-        expect(firestore.transaction!.writes, isEmpty);
-        expect(
-          firestore.documents['rentCharges/lease-1_2026-11']!['lineItems'],
-          _draft(updatedAt: Timestamp(10, 0), amount: 1000)['lineItems'],
-        );
-      },
-    );
+        ),
+      );
+    });
   });
 }
 
@@ -182,33 +186,6 @@ final _lease = BillingLease(
 final _editedItems = const [
   BillingLineItem(type: 'rent', label: 'Rent', amount: 1250),
 ];
-
-Map<String, dynamic> _activeLease({String status = 'active'}) => {
-  'status': status,
-  'landlordId': 'landlord-1',
-  'tenantId': 'tenant-1',
-  'propertyId': 'property-1',
-  'unitId': 'unit-1',
-};
-
-Map<String, dynamic> _draft({
-  required Timestamp updatedAt,
-  required int amount,
-}) => {
-  'status': 'draft',
-  'leaseId': 'lease-1',
-  'landlordId': 'landlord-1',
-  'tenantId': 'tenant-1',
-  'propertyId': 'property-1',
-  'unitId': 'unit-1',
-  'billingMonth': '2026-11',
-  'lineItems': [
-    {'type': 'rent', 'label': 'Rent', 'amount': amount},
-  ],
-  'subtotal': amount,
-  'total': amount,
-  'updatedAt': updatedAt,
-};
 
 PropertyService _service() => _TestPropertyService();
 
@@ -248,6 +225,35 @@ class _TestFirebasePlatform extends core_platform.FirebasePlatform {
       name ?? core_platform.defaultFirebaseAppName,
       resolvedOptions,
     );
+  }
+}
+
+class _CallableCall {
+  const _CallableCall(this.name, this.data);
+
+  final String name;
+  final Map<String, dynamic> data;
+}
+
+class _RecordingFunctions {
+  final List<_CallableCall> calls = [];
+  Object? response = {'rentChargeId': 'lease-1_2026-11'};
+  FirebaseFunctionsException? error;
+
+  Future<Object?> handleCall(Object? message) async {
+    final request = (message as List<Object?>).single as Map;
+    final requestData = Map<String, dynamic>.from(request['parameters'] as Map);
+    calls.add(_CallableCall(request['functionName'] as String, requestData));
+
+    final error = this.error;
+    if (error != null) {
+      return [
+        error.code,
+        error.message,
+        {'code': error.code, 'message': error.message},
+      ];
+    }
+    return [response];
   }
 }
 
@@ -329,6 +335,7 @@ class _RecordingTransactionPlatform
   final Map<String, Map<String, dynamic>> documents;
   final List<String> operations;
   final List<Map<firestore_platform.FieldPath, dynamic>> writes = [];
+  final List<String> writePaths = [];
   bool _hasWritten = false;
 
   @override
@@ -358,6 +365,7 @@ class _RecordingTransactionPlatform
   ) {
     _hasWritten = true;
     operations.add('write:$path');
+    writePaths.add(path);
     writes.add(data);
     return this;
   }
@@ -367,7 +375,13 @@ class _RecordingTransactionPlatform
     String path,
     Map<String, dynamic> data, [
     firestore_platform.SetOptions? options,
-  ]) => throw UnsupportedError('Unexpected transaction set on $path.');
+  ]) {
+    _hasWritten = true;
+    operations.add('write:$path');
+    writePaths.add(path);
+    writes.add({});
+    return this;
+  }
 
   @override
   firestore_platform.TransactionPlatform delete(String path) =>

@@ -1,9 +1,9 @@
 # Rently 2.0 — Cloud Function Contracts (Phase 2, Frozen)
 
 **Status:** Frozen for implementation
-**Version:** 1.4 — due/overdue-only UPI payment submission
-**Date:** 13 November 2026
-**Depends on:** `schema.md` v1.5, `authorization.md` v1.3
+**Version:** 1.9 — trusted rent-charge draft writes
+**Date:** 15 November 2026
+**Depends on:** `schema.md` v1.10, `authorization.md` v1.7
 **Next:** `firestore.rules`
 
 ---
@@ -161,6 +161,55 @@ Deliberately excludes `joinCode`, `landlordId`, and any other field — this is 
 
 ---
 
+## 5.1 `saveRentChargeDraft`
+
+**Trigger:** callable
+**Auth:** authenticated caller with `role == 'landlord'`; the caller must own
+the referenced lease, property, and unit.
+
+**Input:**
+```ts
+{
+  leaseId: string,
+  billingMonth: string, // YYYY-MM
+  lineItems: Array<{ type: 'rent' | 'electricity' | 'maintenance' | 'other',
+    label: string, amount: number }>,
+  expectedUpdatedAt: { seconds: number, nanoseconds: number } | null
+}
+```
+
+**Validation and transaction behavior:**
+- Require a valid billing month and one to ten line items. Each item must have
+  exactly `type`, `label`, and `amount`; the category must be supported, the
+  label non-blank, and the paise amount a non-negative safe integer. Exactly
+  one item must have type `rent`.
+- Read the active lease, property, tenant, occupied unit, existing deterministic
+  rent-charge document, and property revision in one transaction. Derive
+  `landlordId`, `tenantId`, `propertyId`, and `unitId` from the lease; verify
+  each linked record and caller ownership.
+- Recalculate `subtotal` and `total` on the server. Create the draft at
+  `${leaseId}_${billingMonth}`, with the due date set to the 10th. Draft edits
+  may change only `lineItems`, `subtotal`, `total`, and `updatedAt`; finalized
+  bills cannot be edited.
+- A null `expectedUpdatedAt` is for creation. If an identical draft already
+  exists, return its deterministic ID without writing or incrementing the
+  revision. For an edit, require the supplied seconds/nanoseconds to match the
+  stored `updatedAt`; stale versions fail with `failed-precondition`.
+- For each actual create or edit, increment `properties/{propertyId}.financialRevision`
+  in the same transaction. A missing legacy field means revision zero; malformed,
+  negative, fractional, or unsafe values fail closed.
+
+**Result:** `{ success: true, rentChargeId: string, total: number }`
+An identical create retry may also return `idempotent: true`.
+
+**Errors:** `unauthenticated`, `permission-denied`, `invalid-argument`,
+`not-found`, and `failed-precondition` (inactive or inconsistent tenancy,
+stale draft, finalized bill, invalid revision, or exhausted revision).
+
+**Idempotency:** retrying an identical create with a null expected version is a
+no-op. Edit requests retain optimistic concurrency: a retry after the first
+edit committed is rejected as stale, preventing an overwrite of newer changes.
+
 ## 6. `finalizeRentCharge`
 
 **Trigger:** callable
@@ -236,7 +285,10 @@ Deliberately excludes `joinCode`, `landlordId`, and any other field — this is 
 
 **Transaction steps:**
 1. Create `rentCharges/{id}/adjustments/{idempotencyKey}`: `type: 'correction'`, `amount`, `reason`, `idempotencyKey`, `createdBy = caller.uid`.
-2. `rentCharges/{id}.adjustmentTotal += amount`, `total += amount`.
+2. For a non-zero amount, update `rentCharges/{id}.adjustmentTotal += amount`
+   and `total += amount`, incrementing the property's `financialRevision`
+   atomically in the same transaction. A zero-value adjustment still records
+   its idempotency/audit entry but does not change the bill totals or revision.
 
 **Result:** `{ adjustmentId: string, newAdjustmentTotal: number, newTotal: number }`
 
@@ -444,6 +496,13 @@ bill to `payment_pending`. After rejection, a new attempt requires a new key,
 intent, and UTR. Never overwrite prior attempts. A failed submission leaves
 the bill unchanged and intent unconsumed.
 
+For payment history, `submittedAt` is the time the tenant submits the UTR and
+proof. That submission is not rent collection; the payment remains
+`pending_verification` until the landlord accepts it. For a payment later
+marked `verified`, `submittedAt` is the collection date attributed in reports;
+`reviewedAt` records the date the landlord makes the decision. A replacement
+attempt creates a separate payment with its own submission date.
+
 The Flutter flow must require tenant confirmation that the displayed
 recipient name matches their UPI app before initiating upload and before
 enabling submission. This is a user acknowledgement, not independent
@@ -505,7 +564,9 @@ For `accept`, reject any rejection code or explanation in the input.
 `reviewedAt = now`, `reviewedBy = caller.uid`, and `proofCleanup.status =
 retained`; set bill status to `paid` and `paidAt = now`; create a deterministic
 `payment_accepted` notification for the tenant. Proof remains in Cloudinary
-and is never queued for deletion.
+and is never queued for deletion. `reviewedAt` records when the landlord
+successfully makes the verification decision; no `verifiedAt` field is
+introduced.
 
 **Reject transaction:** atomically set payment status to `rejected`,
 `reviewedAt`, `reviewedBy`, `rejectionReasonCode`, and canonical
@@ -531,6 +592,357 @@ explanation),
 **Idempotency:** retrying the same decision after commit returns the committed
 result without duplicating notifications or cleanup tasks. A conflicting
 decision after resolution fails.
+
+### Phase 5D reporting semantics and callable
+
+The landlord-only `getPropertyFinancialReport` callable implements these
+read/reporting rules. It does not change bill or payment transitions:
+
+- All property financial reports use the centrally defined IANA timezone
+  `Asia/Kolkata` (India Standard Time, UTC+05:30). This is an application and
+  backend reporting policy, not property data. Use the IANA identifier, not a
+  hardcoded offset, and never use device-local or server-local time.
+- Count each finalized `rentCharges` document once across later lifecycle
+  statuses, grouped by `billingMonth`, using its current effective `total`.
+  The total already incorporates `lateFineTotal` and `adjustmentTotal`; exclude
+  drafts and do not add adjustments again.
+- Count only payments with `status == 'verified'` as collected, grouped by the
+  `Asia/Kolkata` calendar month containing `submittedAt`. `reviewedAt` is the
+  landlord's decision time and does not determine that month. A November
+  submission verified in December remains attributed to November. Rejected
+  payments do not count, and each replacement attempt is a separate record.
+- Report `pending_verification` separately by the same IST calendar month,
+  with both payment count and nominal amount (sum of `totalPaid`); never
+  include pending amounts in collected totals or subtract pending/rejected
+  attempts from outstanding.
+- Group outstanding by `billingMonth`: for each bill, subtract verified
+  payments' `totalPaid` from its current effective total and floor at zero.
+- A bill is overdue for reporting only when outstanding is positive and
+  `dueDate` is earlier than the current UTC date. This does not change stored
+  rent-charge status; do not rely solely on stored bill status.
+- Include archived expenses in historical reports. Use each current effective
+  expense once and never add audit events as separate expenses.
+- Reports are on-demand and cursor-paginated; do not persist report snapshots.
+- Net property cash flow is outside the approved reporting scope.
+
+The callable accepts `{ propertyId, month, pageSize?, cursors? }`. The caller
+must have the landlord role claim and own the selected property. Each query is
+scoped by both `propertyId` and `landlordId`; Admin SDK access does not replace
+these checks. No report query reads another landlord's documents.
+
+The report is three independently paginated streams in one response:
+
+- Rent charges: filter `propertyId`, `landlordId`, and `billingMonth`; order
+  by document ID. Validate the lifecycle status, exclude `draft`, and use the
+  current `total` once. For each non-draft bill, query linked payments by
+  `propertyId`, `landlordId`, `rentChargeId`, and `status == 'verified'`.
+- Payments: convert the requested IST month and next month start to UTC
+  instants, then filter `propertyId`, `landlordId`, and
+  `submittedAt >= start && submittedAt < end`. Order by `submittedAt`, then
+  document ID. Group verified and `pending_verification` separately;
+  rejected attempts are excluded from both totals.
+- Expenses: filter `propertyId` and `landlordId`; order by document ID. Read
+  each current expense once and resolve its original-period anchor from its
+  audit events. Archived expenses remain in the stream. Expense amounts are
+  signed safe integers: negative values represent credits or reductions and
+  reduce the month's net expense total; they are not clamped to zero. A zero
+  amount still contributes one expense to the count.
+
+`pageSize` defaults to 5 and is capped at 10 documents per stream. Expense
+audit history is read in deterministic document-ID pages of at most 100
+events, with no total-event cap. Malformed documents or incomplete audit
+histories fail with `failed-precondition`. Each expense audit event must have
+a non-empty actor, lowercase UUID idempotency key matching its document ID,
+server timestamp consistent with its after snapshot, sequential version,
+event-appropriate complete snapshots, and a non-empty correction reason when
+applicable. The linked verified-payment
+duplicate check reads at most two records per bill and fails with
+`failed-precondition` if both exist. The callable does not write report state.
+
+Each non-null stream cursor is an opaque, versioned, HMAC-authenticated
+base64url token bound to the authenticated UID, property, reporting month,
+stream, position, property `financialRevision`, and the first page's
+`asOfUtcDate`, and signed `issuedAt`/`expiresAt` values. Each cursor has a
+fixed 30-minute lifetime from issuance. The cursor format version is 3. The
+callable rejects modified, unsupported, expired, mismatched, or missing cursor
+references with `invalid-argument`; clients must restart pagination from page
+one after expiry. Continuation responses issue fresh cursors with a new
+30-minute lifetime. It rechecks each referenced bill, payment, or expense and
+verifies it still belongs to the requested stream before applying `startAfter`.
+Cursors for all active streams must carry the same revision, as-of date, and
+lifetime. A stale revision fails with `failed-precondition`; clients must
+restart from page one. Each page checks the revision before reading report data
+and again after its reads and calculations. The response contains separate
+cursor tokens for bills, payments, and expenses, plus a `pageKey` that includes
+the revision and as-of date so clients can avoid applying the same page twice.
+
+Properties created by the app initialize `financialRevision` to `0`. A
+property written before this field existed is treated as revision `0`; a
+present malformed or unsafe value fails closed. `saveRentChargeDraft` increments
+the property revision atomically with every actual draft creation or edit;
+identical create retries do not increment it. Firestore Rules deny direct client
+draft writes and direct client revision updates. Trusted backend transactions
+also increment it for rent-charge finalization and adjustments, finalized-to-
+due transitions, payment submission/verification/rejection, and expense
+creation/correction/archive/unarchive. Idempotent retries and no-op paths do
+not increment it. Any future callable, trigger, scheduled job, or administrative
+writer that changes report inputs must increment the property's revision
+atomically with that mutation. The documented overdue and late-fine scheduled
+jobs remain plans only and are not implemented by this codebase.
+
+The callable derives a domain-separated cursor-signing key from the existing
+`PAYMENT_UPLOAD_TOKEN_SECRET`, which must contain at least 32 bytes of random
+key material. No additional secret or data schema is introduced. Rotating the
+payment token secret invalidates report cursors already held by clients;
+clients should restart the report from its first page after rotation.
+
+Firestore period and ownership filters cannot return documents missing or
+having invalid types for the fields used by those filters. Before accepting
+report totals, run the offline reporting data preflight described below. Do
+not infer a period or owner for such records; resolve them through a separate
+data-quality workflow.
+
+#### Read-only reporting data preflight
+
+`functions/src/reporting_preflight_cli.ts` is an offline administrative
+utility, not a callable or report-request hook. It scans `rentCharges`,
+`payments`, and `expenses` in document-ID-ordered pages without report
+filters, so documents missing `propertyId`, `landlordId`, `billingMonth`,
+`submittedAt`, `rentChargeId`, or payment `status` are still examined. It
+also paginates each expense's `auditEvents` subcollection and checks linked
+properties, leases, units, and rent charges using bounded batches. It performs
+reads only; it has no Firestore write interface and never repairs or infers
+data.
+
+The preflight checks:
+
+- Rent charges: query fields `propertyId`, `landlordId`, and `billingMonth`;
+  composite document ID; required `leaseId`, `tenantId`, and `unitId`; allowed
+  status; valid `dueDate`; integer-paise `lineItems`, `subtotal`,
+  `lateFineTotal`, `adjustmentTotal`, and `total`; line-item/subtotal and
+  bill-total rollups; required `createdAt`/`updatedAt` and optional
+  `finalizedAt`/`paidAt` timestamps; and linked property, lease, and unit
+  ownership/identifiers.
+- Payments: query fields `propertyId`, `landlordId`, and `submittedAt`, plus
+  linked-payment query fields `rentChargeId` and `status`; required
+  `leaseId`, `tenantId`, and `unitId`; allowed status and `upi_qr` method;
+  integer-paise `amountDue`, `gatewayFee`, and `totalPaid`; zero gateway fee
+  and equality between recorded `amountDue` and `totalPaid`; required UUID
+  `idempotencyKey`; required
+  `createdAt`/`updatedAt`, `submittedAt`, and conditional decision timestamps
+  and actor ID; and payment-to-rent-charge identifier/ownership consistency.
+  It does not compare a historical verified payment to the bill's current
+  total, because a later bill adjustment can legitimately change that total.
+- Expenses: query fields `propertyId` and `landlordId`; allowed status;
+  signed safe-integer-paise `amount`; valid date-only `date`; non-empty
+  category; required `createdAt`/`updatedAt`; optional description and version;
+  and property ownership. An absent legacy `version` is accepted.
+- Expense audit events: event and parent IDs; UUID idempotency key; allowed
+  event type; safe integer version; `createdAt`; before/after snapshot
+  date-only values, signed safe-integer amounts, statuses, ownership,
+  timestamps, and versions; correction reasons; version sequence; and
+  archive/unarchive consistency.
+  Legacy expenses without a `version` and without audit events are valid.
+  Any expense with a `version` must have audit history; version-zero expenses
+  require their creation event.
+  Legacy `before` snapshots may omit `version` when representing logical
+  version zero.
+
+The preflight focuses on fields that drive report queries/calculations and
+their financial record links. It does not audit unrelated payment proof
+payloads, UTR uniqueness subcollections, or other application collections.
+Top-level and audit-event pages are capped at 200 documents; linked document
+reads are issued in groups of at most 100. Findings are streamed rather than
+retained as a full collection-sized result in memory. The scan is not a
+point-in-time snapshot: run during a quiet write window and repeat before
+accepting totals if data changed during execution.
+Audit validation retains a version index for the current expense history, so
+memory use grows with the largest single expense audit history even though
+Firestore reads and emitted findings are paginated/streamed.
+
+Each JSON-lines finding contains the collection, document ID, available
+property/landlord IDs, field, issue kind, affected report metrics, whether a
+normal report query could silently exclude the record, and a remediation
+category. It does not print document contents or monetary values. Treat the
+IDs and findings as confidential operational data: send output only to an
+access-controlled destination and do not paste it into public logs or tickets.
+
+Run it from the repository root with an explicitly selected project:
+
+```powershell
+npm --prefix functions run preflight:reporting -- --project <firebase-project-id> --batch-size 100
+```
+
+The command builds the Functions TypeScript, then executes the standalone
+scanner. Configure Application Default Credentials for a dedicated
+administrative identity with Firestore read-only access (for example
+`roles/datastore.viewer`); do not use a client app credential or a service
+account key committed to the repository. The explicit `--project` is
+required, and the scanner does not use a default project. Exit code `0`
+means no findings, `2` means findings were emitted, and `1` means the scan
+failed and must not be treated as clean. The utility scans existing
+collections only when manually invoked, not on report requests.
+
+Required composite indexes are:
+
+- `rentCharges`: `propertyId ASC`, `landlordId ASC`, `billingMonth ASC`.
+- `payments` for the report interval: `propertyId ASC`, `landlordId ASC`,
+  `submittedAt ASC`.
+- `payments` for bill balances: `propertyId ASC`, `landlordId ASC`,
+  `rentChargeId ASC`, `status ASC`.
+- `expenses`: `propertyId ASC`, `landlordId ASC`.
+
+The landlord and property filters are retained for query scoping and alignment
+with direct-read authorization constraints. Firestore Rules are not weakened.
+Pagination is not a database snapshot. Revision checks detect writes made
+through covered mutation paths between or during pages; any writer that bypasses
+the counter can still cause inconsistent results. The `pageKey` is a client
+deduplication aid, not a snapshot token. No payment-timezone snapshot or
+property timezone field is needed or added under this fixed global reporting
+policy.
+
+### Phase 5D-3B expense write and audit contract
+
+The Admin SDK callables below are the only expense write path. They require an
+authenticated landlord role. For existing-expense operations, verify both
+`expenses.landlordId` and `properties/{propertyId}.landlordId` against the
+caller; `createExpense` verifies the property and sets the expense
+`landlordId`. Existing-expense operations return `not-found` for a missing
+expense or property; `createExpense` returns `not-found` for a missing
+property. An ownership mismatch returns `permission-denied`. Expense status or
+current occupancy does not change historical ownership.
+
+#### `createExpense`
+
+**Trigger:** callable
+
+**Auth:** `role == 'landlord'`; the referenced property must belong to caller.
+
+**Input:** `{ propertyId, category, description?, amount, date,
+idempotencyKey }`. `amount` is an integer number of paise and `date` is
+`YYYY-MM-DD`; `category` is a non-empty string, and `description`, when
+provided, is a string. Reject unknown fields, invalid calendar dates,
+non-safe-integer amounts, or malformed UUID keys. The backend sets
+`landlordId`, `status`, timestamps, and `version`; callers cannot supply them.
+The UUID `idempotencyKey` is
+normalized to lowercase and used as the new expense document ID, so a retry
+does not create another expense. A retry by the same landlord with the same
+payload returns the existing result; reuse with a different payload or actor
+returns `already-exists`.
+
+Creation runs transactionally over the property, target expense, and
+`expenses/{expenseId}/auditEvents/{idempotencyKey}`: verify property
+ownership, then create the expense and its immutable `creation` event
+atomically. The expense and event use version `0`; the event has no `before`
+field and its complete `after` snapshot is the initial expense. Event
+`createdAt` matches the expense's server-generated `createdAt` and
+`updatedAt`. An existing expense/event pair is an idempotent retry only when
+its actor and payload match.
+
+The callable sets `landlordId` from the authenticated UID, `status: 'active'`,
+`version: 0`, and server-generated `createdAt`/`updatedAt`. It does not create
+any further audit event; the creation event is the initial record.
+
+**Result:** `{ success: true, expenseId, eventId, version: 0 }`.
+
+#### `correctExpense`
+
+**Trigger:** callable
+
+**Auth:** `role == 'landlord'`; caller must own the expense and its property.
+
+**Input:**
+```ts
+{
+  expenseId: string,
+  expectedVersion: number,
+  changes: {
+    category?: string,
+    description?: string | null, // null removes the optional field
+    amount?: number, // integer paise
+    date?: string // YYYY-MM-DD
+  },
+  reason: string,
+  idempotencyKey: string // UUID
+}
+```
+
+The change set must contain at least one supported field; reject unknown
+fields, blank reasons, empty categories, invalid dates, and non-safe-integer
+amounts. When supplied, `description` must be a string or `null`; `null`
+removes the optional field. The correction cannot change `propertyId`,
+`landlordId`, `status`, or `createdAt`. Archived expenses may be corrected,
+but correction does not unarchive them.
+
+#### `archiveExpense` and `unarchiveExpense`
+
+**Trigger:** callable
+
+**Auth:** `role == 'landlord'`; caller must own the expense and its property.
+
+**Input:** `{ expenseId: string, expectedVersion: number,
+idempotencyKey: string }`. These are distinct explicit operations; archive
+requires `status: 'active'` and changes it to `archived`, while unarchive
+requires `status: 'archived'` and changes it to `active`. Neither operation
+requires a correction reason or changes any other expense field except
+`version` and `updatedAt`.
+
+#### Shared transaction, version, and idempotency behavior
+
+All three audited mutation callables (`correctExpense`, `archiveExpense`, and
+`unarchiveExpense`) validate a lowercase-normalized UUID key and non-negative
+safe-integer `expectedVersion`, then run one Firestore transaction:
+
+1. Read the expense, its referenced property, and
+   `expenses/{expenseId}/auditEvents/{idempotencyKey}`.
+2. If the event already exists, return its original result only when its
+   actor, event type, expected prior version, and normalized operation payload
+   match; otherwise fail with `already-exists`. This check precedes the
+   current-version check, making retries safe even after later mutations.
+3. Treat a missing legacy `expenses.version` as `0`. Require it to be a
+   non-negative safe integer equal to `expectedVersion`; on mismatch fail
+   with `failed-precondition`.
+4. Build the full after snapshot, increment the version exactly once, and
+   update the expense and create the immutable audit event atomically. Fail
+   with `failed-precondition` if the next version is not a safe integer.
+
+The event document ID and stored `idempotencyKey` are the same normalized
+UUID. Every event records `expenseId`, `eventType`, `actorId`,
+server-generated `createdAt`, a complete `after` map, and `version`.
+Correction, archive, and unarchive events also record a complete `before`
+map; creation events omit it. Correction events require the trimmed `reason`;
+creation, archive, and unarchive events omit it. The creation event and
+expense are both version `0`; every later event increments the expense and
+event version once, and `after.version` equals both. The operation timestamp
+is used for event `createdAt` and parent `updatedAt`. A racing mutation with
+the same expected version loses after the transaction retries and receives
+`failed-precondition`; it cannot overwrite the committed change.
+
+Successful mutation results identify the `expenseId`, `eventId`, and event
+`version`. Expected errors are `unauthenticated`, `permission-denied`,
+`not-found`, `invalid-argument`, `failed-precondition`, and `already-exists`.
+
+#### Expense report interpretation
+
+Reports read the current expense document once for its effective amount,
+category, status, and other current values. Both `active` and `archived`
+expenses remain included; audit events are never summed or emitted as extra
+expenses. Determine the immutable reporting-period anchor as follows:
+
+- For an expense created through this workflow, use `after.date` from its
+  version-0 `creation` event.
+- For an expense that existed before deployment, use `before.date` from its
+  first actual `correction` event (the correction event with the lowest
+  version). Do not fabricate a migration event. Until a correction exists,
+  use the current `date` as the migration-baseline anchor.
+
+Subsequent date corrections and archive/unarchive events never change the
+anchor; group the effective expense in the month containing that anchor date.
+Existing expenses are not rewritten during rollout. A legacy document
+without `version` is logical version `0`; its first audited mutation is
+version `1`, so its first correction can have a higher version if earlier
+archive/unarchive events occurred. No pre-rollout event is fabricated, and
+prior-to-rollout values already overwritten cannot be recovered.
 
 ## 12. Payment proof cleanup and expired upload recovery
 

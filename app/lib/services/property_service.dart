@@ -56,6 +56,7 @@ class PropertyService implements MonthlyBillingRepository {
       'upiDisplayName': upiDisplayName.trim(),
       'joinCode': joinCode,
       'status': 'active',
+      'financialRevision': 0,
       'createdAt': now,
       'updatedAt': now,
     });
@@ -253,133 +254,47 @@ class PropertyService implements MonthlyBillingRepository {
     required List<BillingLineItem> lineItems,
     required Timestamp? expectedUpdatedAt,
   }) async {
-    final uid = currentUid;
-    if (uid == null) throw Exception('User not authenticated');
+    if (currentUid == null) throw Exception('User not authenticated');
     if (!RegExp(r'^(0[0-9]{3}|[1-9][0-9]{3})-(0[1-9]|1[0-2])$')
         .hasMatch(billingMonth)) {
       throw ArgumentError.value(billingMonth, 'billingMonth');
     }
 
-    final rentChargeId = '${lease.id}_$billingMonth';
-    final subtotal = calculateSubtotal(lineItems);
-    final rentChargeRef = _firestore
-        .collection('rentCharges')
-        .doc(rentChargeId);
-    final leaseRef = _firestore.collection('leases').doc(lease.id);
-
-    await _firestore.runTransaction((transaction) async {
-      final existing = await transaction.get(rentChargeRef);
-      final leaseSnapshot = await transaction.get(leaseRef);
-      final leaseData = leaseSnapshot.data();
-      if (!leaseSnapshot.exists ||
-          leaseData?['status'] != 'active' ||
-          leaseData?['landlordId'] != uid ||
-          leaseData?['tenantId'] != lease.tenantId ||
-          leaseData?['propertyId'] != lease.propertyId ||
-          leaseData?['unitId'] != lease.unitId) {
-        throw StateError(
-          'This lease is no longer active. Draft editing is unavailable.',
-        );
-      }
-
-      if (existing.exists) {
-        final existingData = existing.data()!;
-        if (existingData['status'] != 'draft') {
-          throw StateError('Finalized bills cannot be edited.');
-        }
-
-        if (expectedUpdatedAt == null) {
-          if (_matchesDraft(
-            existingData,
-            lease: lease,
-            billingMonth: billingMonth,
-            lineItems: lineItems,
-            subtotal: subtotal,
-          )) {
-            return;
-          }
-          throw StateError(
-            'A draft already exists. Reload it before making changes.',
-          );
-        }
-
-        final currentUpdatedAt = existingData['updatedAt'];
-        if (currentUpdatedAt is! Timestamp ||
-            currentUpdatedAt.compareTo(expectedUpdatedAt) != 0) {
-          throw StateError(
-            'This draft changed since it was opened. Reload it before saving.',
-          );
-        }
-
-        transaction.update(rentChargeRef, {
-          'lineItems': lineItems.map((item) => item.toMap()).toList(),
-          'subtotal': subtotal,
-          'total': subtotal,
-          'updatedAt': FieldValue.serverTimestamp(),
-        });
-        return;
-      }
-
-      if (expectedUpdatedAt != null) {
-        throw StateError(
-          'This draft is no longer available. Reload the billing screen.',
-        );
-      }
-
-      final now = FieldValue.serverTimestamp();
-      transaction.set(rentChargeRef, {
-        'status': 'draft',
+    calculateSubtotal(lineItems);
+    final callable = _functions.httpsCallable('saveRentChargeDraft');
+    try {
+      final result = await callable.call({
         'leaseId': lease.id,
-        'landlordId': uid,
-        'tenantId': lease.tenantId,
-        'propertyId': lease.propertyId,
-        'unitId': lease.unitId,
         'billingMonth': billingMonth,
         'lineItems': lineItems.map((item) => item.toMap()).toList(),
-        'subtotal': subtotal,
-        'lateFineTotal': 0,
-        'adjustmentTotal': 0,
-        'total': subtotal,
-        'dueDate': '$billingMonth-10',
-        'createdAt': now,
-        'updatedAt': now,
+        'expectedUpdatedAt': expectedUpdatedAt == null
+            ? null
+            : {
+                'seconds': expectedUpdatedAt.seconds,
+                'nanoseconds': expectedUpdatedAt.nanoseconds,
+              },
       });
-    });
-
-    return rentChargeId;
-  }
-
-  bool _matchesDraft(
-    Map<String, dynamic> data, {
-    required BillingLease lease,
-    required String billingMonth,
-    required List<BillingLineItem> lineItems,
-    required int subtotal,
-  }) {
-    final savedItems = data['lineItems'];
-    if (savedItems is! List || savedItems.length != lineItems.length) {
-      return false;
-    }
-
-    for (var index = 0; index < lineItems.length; index++) {
-      final saved = savedItems[index];
-      final item = lineItems[index];
-      if (saved is! Map ||
-          saved['type'] != item.type ||
-          saved['label'] != item.label ||
-          saved['amount'] != item.amount) {
-        return false;
+      final data = result.data;
+      if (data is! Map || data['rentChargeId'] is! String) {
+        throw StateError('saveRentChargeDraft returned an invalid response.');
       }
+      return data['rentChargeId'] as String;
+    } on FirebaseFunctionsException catch (error) {
+      final message = switch (error.code) {
+        'failed-precondition'
+            when error.message?.contains('changed since it was opened') ==
+                true =>
+          'This draft changed since it was opened. Reload it before saving.',
+        'failed-precondition' =>
+          error.message ?? 'The draft cannot be saved in its current state.',
+        'permission-denied' =>
+          'You are not authorized to save this rent-charge draft.',
+        'invalid-argument' =>
+          error.message ?? 'The draft contains invalid data.',
+        _ => error.message ?? 'The draft could not be saved.',
+      };
+      throw StateError(message);
     }
-
-    return data['leaseId'] == lease.id &&
-        data['landlordId'] == lease.landlordId &&
-        data['tenantId'] == lease.tenantId &&
-        data['propertyId'] == lease.propertyId &&
-        data['unitId'] == lease.unitId &&
-        data['billingMonth'] == billingMonth &&
-        data['subtotal'] == subtotal &&
-        data['total'] == subtotal;
   }
 
   @override

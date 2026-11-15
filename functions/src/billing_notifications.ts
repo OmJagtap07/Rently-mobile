@@ -6,6 +6,7 @@ import {
   Timestamp,
 } from "firebase-admin/firestore";
 import {Message} from "firebase-admin/messaging";
+import {incrementPropertyFinancialRevision} from "./financial_revision";
 
 const pageSize = 300;
 const notificationCollection = "notifications";
@@ -385,15 +386,34 @@ export async function run1stTenantNotifications(
         const bill = currentCharge.data();
         if (
           bill?.status !== "finalized" ||
-          bill.billingMonth !== billingMonth ||
-          typeof bill.tenantId !== "string"
+          bill.billingMonth !== billingMonth
         ) {
           return;
+        }
+        if (
+          typeof bill.tenantId !== "string" ||
+          typeof bill.propertyId !== "string" ||
+          typeof bill.landlordId !== "string"
+        ) {
+          throw new Error(
+            `Rent charge ${charge.id} has incomplete ownership data.`
+          );
         }
 
         const total = bill.total;
         if (typeof total !== "number" || !Number.isSafeInteger(total)) {
           throw new Error(`Rent charge ${charge.id} has an invalid total.`);
+        }
+
+        const propertyRef = db.collection("properties").doc(bill.propertyId);
+        const propertySnapshot = await transaction.get(propertyRef);
+        if (
+          !propertySnapshot.exists ||
+          propertySnapshot.get("landlordId") !== bill.landlordId
+        ) {
+          throw new Error(
+            `Rent charge ${charge.id} references an invalid property.`
+          );
         }
 
         transaction.update(chargeRef, {
@@ -419,6 +439,12 @@ export async function run1stTenantNotifications(
             createDelivery(notificationId, bill.tenantId),
           );
         }
+        incrementPropertyFinancialRevision(
+          transaction,
+          propertyRef,
+          propertySnapshot,
+          bill.propertyId
+        );
       });
     }
   });

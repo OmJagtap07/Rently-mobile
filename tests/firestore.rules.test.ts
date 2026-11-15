@@ -15,6 +15,7 @@ import {
   collection,
   query,
   where,
+  orderBy,
   getDocs,
   setLogLevel,
   Timestamp
@@ -104,10 +105,19 @@ beforeEach(async () => {
     });
 
     // 6. payments
-    await setDoc(doc(db, 'payments', 'paymentA1'), { landlordId: 'landlordA', tenantId: 'tenantA', rentChargeId: 'leaseA1_2026-09', status: 'pending_verification', method: 'upi_qr' });
+    await setDoc(doc(db, 'payments', 'paymentA1'), { landlordId: 'landlordA', tenantId: 'tenantA', rentChargeId: 'leaseA1_2026-09', status: 'pending_verification', method: 'upi_qr', submittedAt: Timestamp.now() });
 
     // 7. expenses
     await setDoc(doc(db, 'expenses', 'expenseA1'), { landlordId: 'landlordA', propertyId: 'propertyA1', amount: 50, status: 'active' });
+    await setDoc(doc(db, 'expenses', 'expenseA1', 'auditEvents', 'auditA1'), {
+      expenseId: 'expenseA1',
+      eventType: 'creation',
+      actorId: 'landlordA',
+      createdAt: Timestamp.now(),
+      after: { landlordId: 'landlordA', propertyId: 'propertyA1', amount: 50, status: 'active' },
+      version: 0,
+      idempotencyKey: 'auditA1'
+    });
 
     // 8. notifications
     await setDoc(doc(db, 'notifications', 'notifLA'), { recipientId: 'landlordA', read: false });
@@ -184,6 +194,7 @@ describe('3. properties', () => {
     const db = getContext('landlord', 'landlordA').firestore();
     await assertSucceeds(setDoc(doc(db, 'properties', 'newProp1'), {
       landlordId: 'landlordA',
+      financialRevision: 0,
       ...validPropertyUpiConfig
     }));
   });
@@ -219,6 +230,15 @@ describe('3. properties', () => {
     const db = getContext('landlord', 'landlordA').firestore();
     await assertSucceeds(updateDoc(doc(db, 'properties', 'propertyA1'), { name: 'New Name' }));
   });
+  it('P-16 denies direct client financial revision updates', async () => {
+    const db = getContext('landlord', 'landlordA').firestore();
+    await assertFails(updateDoc(doc(db, 'properties', 'propertyA1'), {
+      financialRevision: 1
+    }));
+    await assertFails(updateDoc(doc(db, 'properties', 'propertyA1'), {
+      financialRevision: 3
+    }));
+  });
   it('P-10 landlordA Delete property -> DENY', async () => {
     const db = getContext('landlord', 'landlordA').firestore();
     await assertFails(deleteDoc(doc(db, 'properties', 'propertyA1')));
@@ -253,6 +273,7 @@ describe('3. properties', () => {
     const db = getContext('landlord', 'landlordA').firestore();
     await assertFails(setDoc(doc(db, 'properties', `invalid-${_caseName}`), {
       landlordId: 'landlordA',
+      financialRevision: 0,
       ...config
     }));
   });
@@ -424,9 +445,35 @@ describe('7. rentCharges', () => {
     updatedAt: Timestamp.now()
   };
 
-  it('RC-1 landlordA Create valid draft -> ALLOW', async () => {
+  it('RC-1 landlordA Create valid draft directly -> DENY', async () => {
     const db = getContext('landlord', 'landlordA').firestore();
-    await assertSucceeds(setDoc(doc(db, 'rentCharges', 'leaseA1_2026-11'), validDraftData));
+    await assertFails(setDoc(
+      doc(db, 'rentCharges', 'leaseA1_2026-11'),
+      validDraftData
+    ));
+  });
+  it('RC-40 denies a valid draft written directly by a landlord', async () => {
+    const db = getContext('landlord', 'landlordA').firestore();
+    await assertFails(setDoc(
+      doc(db, 'rentCharges', 'leaseA1_2026-11'),
+      validDraftData
+    ));
+    const property = await getDoc(doc(db, 'properties', 'propertyA1'));
+    expect(property.data()?.financialRevision).toBeUndefined();
+  });
+  it('RC-41 tenant cannot create a rent-charge draft directly', async () => {
+    const db = getContext('tenant', 'tenantA').firestore();
+    await assertFails(setDoc(
+      doc(db, 'rentCharges', 'leaseA1_2026-11'),
+      validDraftData
+    ));
+  });
+  it('RC-42 tenant cannot edit an existing rent-charge draft', async () => {
+    const db = getContext('tenant', 'tenantA').firestore();
+    await assertFails(updateDoc(
+      doc(db, 'rentCharges', 'leaseA1_2026-10'),
+      { subtotal: 1200, total: 1200 }
+    ));
   });
   it('RC-2 landlordA Use wrong deterministic ID -> DENY', async () => {
     const db = getContext('landlord', 'landlordA').firestore();
@@ -441,9 +488,9 @@ describe('7. rentCharges', () => {
     // Lease doesn't exist for landlordB in our fixture, but if it did it would be DENY
     await assertFails(setDoc(doc(db, 'rentCharges', 'leaseB1_2026-11'), { ...validDraftData, leaseId: 'leaseB1' }));
   });
-  it('RC-5 landlordA Edit draft lineItems/subtotal -> ALLOW', async () => {
+  it('RC-5 landlordA Edit draft directly -> DENY', async () => {
     const db = getContext('landlord', 'landlordA').firestore();
-    await assertSucceeds(updateDoc(doc(db, 'rentCharges', 'leaseA1_2026-10'), {
+    await assertFails(updateDoc(doc(db, 'rentCharges', 'leaseA1_2026-10'), {
       lineItems: [{ type: 'rent', label: 'Rent', amount: 1200 }],
       subtotal: 1200,
       total: 1200
@@ -661,10 +708,10 @@ describe('7. rentCharges', () => {
       total: 11
     }));
   });
-  it('RC-39 landlordA Edit draft with a valid line item remains allowed', async () => {
+  it('RC-39 landlordA Edit draft with a valid line item directly -> DENY', async () => {
     const db = getContext('landlord', 'landlordA').firestore();
     const lineItems = [{ type: 'rent', label: 'Rent', amount: 1200 }];
-    await assertSucceeds(updateDoc(doc(db, 'rentCharges', 'leaseA1_2026-10'), {
+    await assertFails(updateDoc(doc(db, 'rentCharges', 'leaseA1_2026-10'), {
       lineItems,
       subtotal: 1200,
       total: 1200
@@ -690,7 +737,7 @@ describe('7. rentCharges', () => {
       total: 1200
     }));
   });
-  it('RC-28 landlordA Create draft with ten valid line items -> ALLOW', async () => {
+  it('RC-28 landlordA Create draft with ten valid line items directly -> DENY', async () => {
     const db = getContext('landlord', 'landlordA').firestore();
     const lineItems = [
       { type: 'rent', label: 'Rent', amount: 1 },
@@ -700,7 +747,7 @@ describe('7. rentCharges', () => {
         amount: 1
       }))
     ];
-    await assertSucceeds(setDoc(
+    await assertFails(setDoc(
       doc(db, 'rentCharges', 'leaseA1_2026-11'),
       { ...validDraftData, lineItems, subtotal: 10, total: 10 }
     ));
@@ -720,11 +767,11 @@ describe('7. rentCharges', () => {
       { ...validDraftData, lineItems, subtotal: 11, total: 11 }
     ));
   });
-  it('RC-23 landlordA Reuse deterministic draft ID -> one bill per month', async () => {
+  it('RC-23 direct writes cannot reuse a deterministic draft ID', async () => {
     const db = getContext('landlord', 'landlordA').firestore();
     const billRef = doc(db, 'rentCharges', 'leaseA1_2026-11');
-    await assertSucceeds(setDoc(billRef, validDraftData));
-    await assertSucceeds(updateDoc(billRef, {
+    await assertFails(setDoc(billRef, validDraftData));
+    await assertFails(updateDoc(billRef, {
       lineItems: [{ type: 'rent', label: 'Rent', amount: 2000 }],
       subtotal: 2000,
       total: 2000
@@ -736,8 +783,7 @@ describe('7. rentCharges', () => {
       where('leaseId', '==', 'leaseA1'),
       where('billingMonth', '==', '2026-11')
     ));
-    expect(matchingBills.size).toBe(1);
-    expect(matchingBills.docs[0].data().total).toBe(2000);
+    expect(matchingBills.size).toBe(0);
   });
 });
 
@@ -802,6 +848,25 @@ describe('8. payments', () => {
     const db = getContext('landlord', 'landlordB').firestore();
     await assertFails(getDoc(doc(db, 'payments', 'paymentA1')));
   });
+  it('PAY-12 landlordA queries payments scoped to own landlordId -> ALLOW', async () => {
+    const db = getContext('landlord', 'landlordA').firestore();
+    const payments = await assertSucceeds(
+      getDocs(query(collection(db, 'payments'), where('landlordId', '==', 'landlordA'), orderBy('submittedAt', 'desc'))),
+    );
+    expect(payments.docs.map((payment) => payment.id)).toEqual(['paymentA1']);
+  });
+  it('PAY-13 landlordB cannot query landlordA payment records -> DENY', async () => {
+    const db = getContext('landlord', 'landlordB').firestore();
+    await assertFails(
+      getDocs(query(collection(db, 'payments'), where('landlordId', '==', 'landlordA'), orderBy('submittedAt', 'desc'))),
+    );
+  });
+  it('PAY-14 tenant cannot use landlord-scoped payment history query -> DENY', async () => {
+    const db = getContext('tenant', 'tenantA').firestore();
+    await assertFails(
+      getDocs(query(collection(db, 'payments'), where('landlordId', '==', 'landlordA'), orderBy('submittedAt', 'desc'))),
+    );
+  });
   it('PAY-8 landlordA Verify payment directly -> DENY', async () => {
     const db = getContext('landlord', 'landlordA').firestore();
     await assertFails(updateDoc(doc(db, 'payments', 'paymentA1'), { status: 'verified' }));
@@ -821,21 +886,21 @@ describe('8. payments', () => {
 });
 
 describe('9. expenses', () => {
-  it('E-1 landlordA Create own-property expense -> ALLOW', async () => {
+  it('E-1 landlordA direct-create expense -> DENY', async () => {
     const db = getContext('landlord', 'landlordA').firestore();
-    await assertSucceeds(setDoc(doc(db, 'expenses', 'newExp'), { landlordId: 'landlordA', propertyId: 'propertyA1' }));
+    await assertFails(setDoc(doc(db, 'expenses', 'newExp'), { landlordId: 'landlordA', propertyId: 'propertyA1' }));
   });
   it('E-2 landlordA Read own expense -> ALLOW', async () => {
     const db = getContext('landlord', 'landlordA').firestore();
     await assertSucceeds(getDoc(doc(db, 'expenses', 'expenseA1')));
   });
-  it('E-3 landlordA Update own expense -> ALLOW', async () => {
+  it('E-3 landlordA direct-update own expense -> DENY', async () => {
     const db = getContext('landlord', 'landlordA').firestore();
-    await assertSucceeds(updateDoc(doc(db, 'expenses', 'expenseA1'), { category: 'Maintenance' }));
+    await assertFails(updateDoc(doc(db, 'expenses', 'expenseA1'), { category: 'Maintenance' }));
   });
-  it('E-4 landlordA Archive own expense -> ALLOW', async () => {
+  it('E-4 landlordA direct-archive own expense -> DENY', async () => {
     const db = getContext('landlord', 'landlordA').firestore();
-    await assertSucceeds(updateDoc(doc(db, 'expenses', 'expenseA1'), { status: 'archived' }));
+    await assertFails(updateDoc(doc(db, 'expenses', 'expenseA1'), { status: 'archived' }));
   });
   it('E-5 landlordA Hard-delete expense -> DENY', async () => {
     const db = getContext('landlord', 'landlordA').firestore();
@@ -850,6 +915,45 @@ describe('9. expenses', () => {
     const db = getContext('tenant', 'tenantA').firestore();
     await assertFails(getDoc(doc(db, 'expenses', 'expenseA1')));
     await assertFails(setDoc(doc(db, 'expenses', 'newExp'), { landlordId: 'landlordA', propertyId: 'propertyA1' }));
+  });
+  it('E-8 landlordA Read own audit event -> ALLOW', async () => {
+    const db = getContext('landlord', 'landlordA').firestore();
+    await assertSucceeds(getDoc(doc(db, 'expenses', 'expenseA1', 'auditEvents', 'auditA1')));
+  });
+  it('E-9 tenantA and landlordB Read audit event -> DENY', async () => {
+    const tenantDb = getContext('tenant', 'tenantA').firestore();
+    const otherLandlordDb = getContext('landlord', 'landlordB').firestore();
+    await assertFails(getDoc(doc(tenantDb, 'expenses', 'expenseA1', 'auditEvents', 'auditA1')));
+    await assertFails(getDoc(doc(otherLandlordDb, 'expenses', 'expenseA1', 'auditEvents', 'auditA1')));
+  });
+  it('E-10 landlordA direct-create/update/delete audit event -> DENY', async () => {
+    const db = getContext('landlord', 'landlordA').firestore();
+    const eventRef = doc(db, 'expenses', 'expenseA1', 'auditEvents', 'auditA1');
+    await assertFails(setDoc(doc(db, 'expenses', 'expenseA1', 'auditEvents', 'newEvent'), { eventType: 'correction' }));
+    await assertFails(updateDoc(eventRef, { eventType: 'archive' }));
+    await assertFails(deleteDoc(eventRef));
+  });
+  it('E-11 landlordA List own expenses -> ALLOW', async () => {
+    const db = getContext('landlord', 'landlordA').firestore();
+    const results = await getDocs(query(
+      collection(db, 'expenses'),
+      where('landlordId', '==', 'landlordA'),
+      where('propertyId', '==', 'propertyA1')
+    ));
+    expect(results.docs.map((expense) => expense.id)).toEqual(['expenseA1']);
+  });
+  it('E-12 landlordA cannot read expense linked to landlordB property -> DENY', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'expenses', 'expenseWrongProperty'), {
+        landlordId: 'landlordA',
+        propertyId: 'propertyB1',
+        amount: 50,
+        status: 'active'
+      });
+    });
+
+    const db = getContext('landlord', 'landlordA').firestore();
+    await assertFails(getDoc(doc(db, 'expenses', 'expenseWrongProperty')));
   });
 });
 

@@ -189,28 +189,28 @@ Accept the UI implementation. Run the emulator-backed payment integration suite 
 
 ## Assessment
 
-**FAIL.** The server-side revision and pagination design is generally consistent across the in-repository trusted mutation paths, but accepted negative expense amounts cause report calculation failure, and malformed version-zero expense history can be accepted with a potentially incorrect reporting anchor. Additional validation, cursor lifetime, and no-op revision gaps remain.
+**Original audit result: FAIL.** The findings below preserve the original audit statements and evidence. Subsequent targeted remediation resolved findings 1, 2, 4, and 5. Finding 3 was resolved after report-time audit validation began requiring every event actor to match the owning landlord and the focused tests passed. This does not mean the complete reporting feature is finished: the reporting UI/client pagination flow remains unimplemented, and the documented reporting preflight has not been run against the intended Firebase project.
 
 ## Findings
 
-| # | Severity | File | Lines | Vulnerability | Confidence |
-|---|----------|------|-------|------------|------------|
-| 1 | 🟠 HIGH | [index.ts](functions/src/index.ts), [financial_reporting.ts](functions/src/financial_reporting.ts), [schema.md](schema.md) | 1605-1611; 730; 221 | Expense create/correction accepts signed integer paise and the frozen schema explicitly allows negative amounts, but report calculation rejects negative expenses. A valid expense can make the report fail with `failed-precondition`. | 10/10 |
-| 2 | 🟡 MEDIUM | [financial_reporting.ts](functions/src/financial_reporting.ts), [index.integration.test.ts](functions/src/index.integration.test.ts) | 687-690; 460-462 | A version-0 expense without audit events is accepted and anchored to its current date. If such a malformed record has been corrected historically, this can silently shift its reporting month. The integration fixture helper also emits version 0 when its audit-event list is empty, although a legacy no-history record should have no version field. | 9/10 |
-| 3 | 🟡 MEDIUM | [index.ts](functions/src/index.ts), [reporting_preflight.ts](functions/src/reporting_preflight.ts) | 3167-3214; 1396-1519 | Report-time audit parsing validates actor type and snapshot dates, but does not require a non-empty actor or validate all snapshot fields. The manual preflight performs broader checks, but is not run by the report callable; some malformed event data can therefore pass report-time validation. | 8/10 |
-| 4 | ⚪ LOW | [index.ts](functions/src/index.ts) | 2539-2550; 2748-2783 | Cursor payloads have no expiry field or expiry check. A signed cursor can remain usable while its revision and signing key remain unchanged. | 10/10 |
-| 5 | ⚪ LOW | [index.ts](functions/src/index.ts), [cloud-functions.md](cloud-functions.md) | 1234; 1368; 666-678 | `applyAdjustment` accepts a zero amount and increments `financialRevision` even though report inputs and totals are unchanged. This invalidates active cursors and conflicts with the documented no-op behavior. | 9/10 |
+| # | Severity | File | Lines | Original finding (at audit time) | Confidence | Current status |
+|---|----------|------|-------|-----------------------------------|------------|----------------|
+| 1 | 🟠 HIGH | [index.ts](functions/src/index.ts), [financial_reporting.ts](functions/src/financial_reporting.ts), [schema.md](schema.md) | 1605-1611; 730; 221 | Expense create/correction accepts signed integer paise and the frozen schema explicitly allows negative amounts, but report calculation rejects negative expenses. A valid expense can make the report fail with `failed-precondition`. | 10/10 | **Resolved:** reporting accepts signed amounts; unit and paginated integration tests cover positive, zero, and negative values. |
+| 2 | 🟡 MEDIUM | [financial_reporting.ts](functions/src/financial_reporting.ts), [index.integration.test.ts](functions/src/index.integration.test.ts) | 687-690; 460-462 | A version-0 expense without audit events is accepted and anchored to its current date. If such a malformed record has been corrected historically, this can silently shift its reporting month. The integration fixture helper also emits version 0 when its audit-event list is empty, although a legacy no-history record should have no version field. | 9/10 | **Resolved:** version 0 requires its creation event; legitimate version-absent legacy records remain supported. |
+| 3 | 🟡 MEDIUM | [index.ts](functions/src/index.ts), [reporting_preflight.ts](functions/src/reporting_preflight.ts) | 3167-3214; 1396-1519 | Report-time audit parsing validates actor type and snapshot dates, but does not require a non-empty actor or validate all snapshot fields. The manual preflight performs broader checks, but is not run by the report callable; some malformed event data can therefore pass report-time validation. | 8/10 | **Resolved:** report-time validation requires a non-empty `actorId` equal to the owning landlord; blank and mismatched actors, including a later mismatched event, fail closed. |
+| 4 | ⚪ LOW | [index.ts](functions/src/index.ts) | 2539-2550; 2748-2783 | Cursor payloads have no expiry field or expiry check. A signed cursor can remain usable while its revision and signing key remain unchanged. | 10/10 | **Resolved:** cursor v3 signs issue/expiry timestamps and enforces a 30-minute lifetime. |
+| 5 | ⚪ LOW | [index.ts](functions/src/index.ts), [cloud-functions.md](cloud-functions.md) | 1234; 1368; 666-678 | `applyAdjustment` accepts a zero amount and increments `financialRevision` even though report inputs and totals are unchanged. This invalidates active cursors and conflicts with the documented no-op behavior. | 9/10 | **Resolved:** zero adjustments retain their idempotent audit record without changing bill totals or the revision. |
 
 ## Verified controls and coverage
 
 - Property creation initializes `financialRevision` to zero; only a missing legacy field defaults to zero. Malformed and unsafe values fail closed.
 - The in-repository draft, finalization, adjustment, due-transition, payment, and expense mutation paths increment the property revision in their Firestore transactions. Idempotent payment, adjustment, expense, and scheduler retries are covered and do not duplicate increments.
 - Firestore Rules deny direct client writes to financial records and client updates to the revision. The complete Rules suite passed.
-- Report cursors are HMAC-signed and bind caller, property, month, stream, position, revision, and `asOfUtcDate`; deterministic ordering and independent stream cursors are implemented. The revision is checked before and after each page. This is not a point-in-time database snapshot: privileged writers that bypass the revision can still cause inconsistency.
+- Report cursors are HMAC-signed and bind caller, property, month, stream, position, revision, and `asOfUtcDate`; they have a 30-minute bounded lifetime. Deterministic ordering and independent stream cursors are implemented. The revision is checked before and after each page. This is not a point-in-time database snapshot: privileged writers that bypass the revision can still cause inconsistency.
 - Verified payments are collected by `submittedAt` in `Asia/Kolkata`; pending and rejected amounts are excluded from collected totals. Outstanding uses current bill total minus linked verified payments, floored at zero. Historical payment amounts are not compared to a later current bill total, and duplicate verified links fail closed.
 - Expense history is read in 100-event document-ID pages without a total-event cap, checks version continuity, and rechecks the parent after pagination. The work per report page and retained version state can grow with the largest expense history.
 - Multi-page emulator coverage verifies independent stream progression, deduplication keys, stable `asOfUtcDate`, and stale revision rejection. The in-app reporting page aggregator/restart behavior is not implemented or testable: no report callable consumer was found under `app/lib`.
-- The report callable does not expire cursors. The offline reporting preflight is documented as necessary because Firestore filters can omit records with missing query fields; it was not run in this audit.
+- The offline reporting preflight is documented as necessary because Firestore filters can omit records with missing query fields; it was not run in this audit.
 
 ## Tests and limitations
 
@@ -223,13 +223,41 @@ Accept the UI implementation. Run the emulator-backed payment integration suite 
 - The reporting preflight CLI was not run because it requires explicitly configured administrative credentials and a complete project scan; no production connection was permitted. The full project test suite, Flutter tests, and an in-call report/mutation race test were not run.
 - No production Firebase resources were accessed or changed. Emulator tests used the demo project and test-only credentials.
 
-## Recommended next steps
+## Original recommendations and current disposition
 
-1. Reconcile negative-expense semantics with the schema and make valid signed expense amounts reportable.
-2. Treat only version-absent expenses with no audit events as legacy baselines; reject version 0 without its required creation event and correct the test fixtures.
-3. Make report-time audit validation enforce the required actor and complete before/after snapshot contract.
-4. Decide and document a cursor lifetime policy; add expiration validation if cursors should expire.
-5. Avoid revision increments for accepted operations that do not alter report inputs, including zero-value adjustments.
-6. Before shipping the reporting UI, implement and test unique-page contribution aggregation and restart-from-page-one handling for stale revisions.
+1. **Resolved:** Reconcile negative-expense semantics with the schema and make valid signed expense amounts reportable.
+2. **Resolved:** Treat only version-absent expenses with no audit events as legacy baselines; reject version 0 without its required creation event and correct the test fixtures.
+3. **Resolved:** Enforce report-time audit validation, including actor ownership, and retain the complete before/after snapshot contract.
+4. **Resolved:** Add a fixed cursor expiry and require a first-page restart after expiration.
+5. **Resolved:** Preserve zero-adjustment idempotency without changing bill totals or the financial revision.
+6. **Still outstanding:** Before shipping, implement the reporting UI/client pagination flow, including unique-page contribution aggregation and restart-from-page-one handling for stale revisions.
 
 No source or Firebase configuration was modified during the audit. The review preserved the pre-existing dirty worktree.
+
+## Follow-up — Low-severity reporting findings
+
+Findings 4 and 5 were resolved in the subsequent Phase 5D-4C remediation:
+report cursors now expire after 30 minutes, and zero-value adjustment retries
+preserve their audit/idempotency record without changing bill totals or
+incrementing `financialRevision`.
+
+## Follow-up — Expense audit actor ownership
+
+Finding 3 is resolved by requiring every report-time expense audit event to
+have a non-empty `actorId` exactly matching the owning landlord ID. The
+`createExpense` callable verifies property ownership and writes the
+authenticated landlord UID as `actorId`; correction, archive, and unarchive
+use the same ownership check and actor source. No existing audit history is
+rewritten.
+
+Focused validation after this remediation:
+
+- Functions build and lint passed.
+- Financial reporting/revision unit tests: 2 suites, 32 tests passed.
+- Demo Auth/Firestore/Functions emulator integration: 1 suite, 105 tests
+  passed, including valid current and legacy histories, empty and mismatched
+  actors, and a later mismatched event.
+
+This remediation only closes the listed audit findings. The reporting UI,
+client aggregation/restart behavior, and intended-project preflight remain
+outstanding as noted above.

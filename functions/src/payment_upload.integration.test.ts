@@ -385,6 +385,21 @@ function newService(): ReturnType<typeof createPaymentUploadService> {
   });
 }
 
+/**
+ * Reads a property's test revision, applying the legacy default.
+ * @param {string} propertyId Property identifier
+ * @return {Promise<number>} Revision value
+ */
+async function propertyFinancialRevision(propertyId: string): Promise<number> {
+  const property = await db.collection("properties").doc(propertyId).get();
+  const revision = property.get("financialRevision");
+  if (revision === undefined) return 0;
+  if (typeof revision !== "number" || !Number.isSafeInteger(revision)) {
+    throw new Error(`Property ${propertyId} has an invalid test revision.`);
+  }
+  return revision;
+}
+
 beforeAll(async () => {
   admin = (await import("firebase-admin")).default;
   if (!admin.apps.length) admin.initializeApp({projectId});
@@ -994,6 +1009,7 @@ describe("UPI payment submission", () => {
     });
     const bill = await db.collection("rentCharges").doc(fixture.billId).get();
     expect(bill.get("status")).toBe("payment_pending");
+    expect(await propertyFinancialRevision(fixture.propertyId)).toBe(1);
     const referenceHash = createHash("sha256")
       .update("ABC12345", "utf8")
       .digest("hex");
@@ -1070,6 +1086,7 @@ describe("UPI payment submission", () => {
     cloudinaryState.assets.clear();
     const retry = await service.create(fixture.uid, "tenant", uploaded.input);
     expect(retry).toEqual(first);
+    expect(await propertyFinancialRevision(fixture.propertyId)).toBe(1);
     await expect(
       service.create(fixture.uid, "tenant", {
         ...uploaded.input,
@@ -1269,6 +1286,7 @@ describe("landlord UPI payment verification", () => {
       expect(bill.get("status")).toBe("paid");
       expect(bill.get("paidAt")).toBeInstanceOf(admin.firestore.Timestamp);
       expect(cloudinaryState.assets.has(pending.proofPublicId)).toBe(true);
+      expect(await propertyFinancialRevision(fixture.propertyId)).toBe(2);
 
       const notificationId = `payment_accepted_${createHash("sha256")
         .update(pending.paymentId)
@@ -1295,6 +1313,7 @@ describe("landlord UPI payment verification", () => {
           decision: "accept",
         }),
       ).toEqual(result);
+      expect(await propertyFinancialRevision(fixture.propertyId)).toBe(2);
       await expect(
         service.verify(fixture.landlordId, "landlord", {
           paymentId: pending.paymentId,
@@ -1359,6 +1378,7 @@ describe("landlord UPI payment verification", () => {
         resourceType: "image",
         status: "pending",
       });
+      expect(await propertyFinancialRevision(fixture.propertyId)).toBe(2);
 
       const notificationId = `payment_rejected_${createHash("sha256")
         .update(pending.paymentId)
@@ -1380,6 +1400,32 @@ describe("landlord UPI payment verification", () => {
         status: "pending",
       });
     },
+  );
+
+  it(
+    "does not increment the revision for an idempotent rejection retry",
+    async () => {
+      const fixture = await seedFixture();
+      const pending = await pendingPayment(fixture);
+      const decision: VerifyUpiPaymentInput = {
+        paymentId: pending.paymentId,
+        decision: "reject",
+        rejectionReasonCode: "other",
+        rejectionExplanation: "Please send a clearer receipt.",
+      };
+      await service.verify(fixture.landlordId, "landlord", decision);
+      const revisionAfterDecision =
+      await propertyFinancialRevision(fixture.propertyId);
+      const retry = await service.verify(
+        fixture.landlordId,
+        "landlord",
+        decision
+      );
+
+      expect(retry.decision).toBe("reject");
+      expect(revisionAfterDecision).toBe(2);
+      expect(await propertyFinancialRevision(fixture.propertyId)).toBe(2);
+    }
   );
 
   it(

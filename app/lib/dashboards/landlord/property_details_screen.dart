@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../../services/property_service.dart';
 import '../../services/property_payment_details.dart';
+import 'landlord_expense_management_screen.dart';
 
 class PropertyDetailsScreen extends StatefulWidget {
   final String propertyId;
@@ -739,6 +740,28 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
                 ),
                 trailing: const Icon(Icons.edit),
                 onTap: _showEditUpiConfigurationDialog,
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Card(
+              child: ListTile(
+                key: const Key('property-expenses-entry'),
+                leading: const Icon(Icons.receipt_long),
+                title: const Text('Expenses'),
+                subtitle: const Text('View and manage property expenses'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => LandlordExpenseManagementScreen(
+                        initialPropertyId: widget.propertyId,
+                      ),
+                    ),
+                  );
+                },
               ),
             ),
           ),

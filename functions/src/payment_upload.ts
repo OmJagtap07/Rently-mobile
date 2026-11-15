@@ -12,6 +12,7 @@ import {
   Timestamp,
 } from "firebase-admin/firestore";
 import {HttpsError} from "firebase-functions/v2/https";
+import {incrementPropertyFinancialRevision} from "./financial_revision";
 import {
   createPaymentAcceptedNotification,
   createPaymentProofSubmittedNotification,
@@ -1471,6 +1472,12 @@ export function createPaymentUploadService(
       });
       transaction.create(notificationRef, notification.notification);
       transaction.create(deliveryRef, notification.delivery);
+      incrementPropertyFinancialRevision(
+        transaction,
+        db.collection("properties").doc(bill.propertyId),
+        propertySnapshot,
+        bill.propertyId
+      );
       return {
         success: true,
         paymentId: paymentRef.id,
@@ -1925,6 +1932,12 @@ export function createPaymentUploadService(
       }
       transaction.create(notificationRef, notification.notification);
       transaction.create(deliveryRef, notification.delivery);
+      incrementPropertyFinancialRevision(
+        transaction,
+        propertyRef,
+        propertySnapshot,
+        propertyId
+      );
       return {
         success: true,
         paymentId: validated.paymentId,
