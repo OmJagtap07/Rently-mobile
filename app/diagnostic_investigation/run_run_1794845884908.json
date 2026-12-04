@@ -1,0 +1,344 @@
+{
+  "correlationId": "run_1794845884908",
+  "eventCount": 33,
+  "events": [
+    {
+      "timestamp": "2026-11-16T16:18:04.909905Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "dashboard_overview_created",
+      "elapsedMs": 1,
+      "dashboardUid": "landlord-1",
+      "details": {}
+    },
+    {
+      "timestamp": "2026-11-16T16:18:04.924208Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "dashboard_stream_requested",
+      "elapsedMs": 16,
+      "dashboardUid": "landlord-1",
+      "details": {}
+    },
+    {
+      "timestamp": "2026-11-16T16:18:04.929047Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "stream_builder_transition",
+      "elapsedMs": 21,
+      "dashboardUid": "landlord-1",
+      "details": {
+        "connectionState": "waiting",
+        "hasData": false,
+        "hasError": false,
+        "renderedBranch": "loading_state"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:18:05.091910Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "stream_builder_transition",
+      "elapsedMs": 183,
+      "dashboardUid": "landlord-1",
+      "details": {
+        "connectionState": "done",
+        "hasData": true,
+        "hasError": false,
+        "renderedBranch": "dashboard_loaded"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:18:05.447018Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "dashboard_overview_disposed",
+      "elapsedMs": 539,
+      "dashboardUid": "landlord-1",
+      "details": {}
+    },
+    {
+      "timestamp": "2026-11-16T16:18:05.498643Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "dashboard_overview_created",
+      "elapsedMs": 590,
+      "dashboardUid": "landlord-1",
+      "details": {}
+    },
+    {
+      "timestamp": "2026-11-16T16:18:05.500044Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "dashboard_stream_requested",
+      "elapsedMs": 592,
+      "dashboardUid": "landlord-1",
+      "details": {}
+    },
+    {
+      "timestamp": "2026-11-16T16:18:05.502058Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "stream_builder_transition",
+      "elapsedMs": 594,
+      "dashboardUid": "landlord-1",
+      "details": {
+        "connectionState": "waiting",
+        "hasData": false,
+        "hasError": false,
+        "renderedBranch": "loading_state"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:18:05.511747Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "stream_builder_transition",
+      "elapsedMs": 603,
+      "dashboardUid": "landlord-1",
+      "details": {
+        "connectionState": "done",
+        "hasData": true,
+        "hasError": false,
+        "renderedBranch": "dashboard_loaded"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:18:05.613605Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "dashboard_overview_disposed",
+      "elapsedMs": 705,
+      "dashboardUid": "landlord-1",
+      "details": {}
+    },
+    {
+      "timestamp": "2026-11-16T16:18:05.642243Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "dashboard_overview_created",
+      "elapsedMs": 734,
+      "dashboardUid": "landlord-1",
+      "details": {}
+    },
+    {
+      "timestamp": "2026-11-16T16:18:05.643247Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "dashboard_stream_requested",
+      "elapsedMs": 735,
+      "dashboardUid": "landlord-1",
+      "details": {}
+    },
+    {
+      "timestamp": "2026-11-16T16:18:05.645799Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "stream_builder_transition",
+      "elapsedMs": 737,
+      "dashboardUid": "landlord-1",
+      "details": {
+        "connectionState": "waiting",
+        "hasData": false,
+        "hasError": false,
+        "renderedBranch": "loading_state"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:18:05.656321Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "stream_builder_transition",
+      "elapsedMs": 748,
+      "dashboardUid": "landlord-1",
+      "details": {
+        "connectionState": "active",
+        "hasData": true,
+        "hasError": false,
+        "renderedBranch": "dashboard_loaded"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:18:05.773497Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "dashboard_overview_updated",
+      "elapsedMs": 865,
+      "dashboardUid": "landlord-2",
+      "details": {
+        "oldLandlordId": "landlord-1",
+        "newLandlordId": "landlord-2"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:18:05.776438Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "dashboard_stream_requested",
+      "elapsedMs": 868,
+      "dashboardUid": "landlord-2",
+      "details": {}
+    },
+    {
+      "timestamp": "2026-11-16T16:18:05.780097Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "stream_builder_transition",
+      "elapsedMs": 872,
+      "dashboardUid": "landlord-2",
+      "details": {
+        "connectionState": "waiting",
+        "hasData": false,
+        "hasError": false,
+        "renderedBranch": "loading_state"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:18:05.828570Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "stream_builder_transition",
+      "elapsedMs": 920,
+      "dashboardUid": "landlord-2",
+      "details": {
+        "connectionState": "active",
+        "hasData": true,
+        "hasError": false,
+        "renderedBranch": "dashboard_loaded"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:18:05.991128Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "dashboard_overview_disposed",
+      "elapsedMs": 1083,
+      "dashboardUid": "landlord-2",
+      "details": {}
+    },
+    {
+      "timestamp": "2026-11-16T16:18:06.023378Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "dashboard_overview_created",
+      "elapsedMs": 1115,
+      "dashboardUid": "landlord-1",
+      "details": {}
+    },
+    {
+      "timestamp": "2026-11-16T16:18:06.025091Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "dashboard_stream_requested",
+      "elapsedMs": 1117,
+      "dashboardUid": "landlord-1",
+      "details": {}
+    },
+    {
+      "timestamp": "2026-11-16T16:18:06.027641Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "stream_builder_transition",
+      "elapsedMs": 1119,
+      "dashboardUid": "landlord-1",
+      "details": {
+        "connectionState": "waiting",
+        "hasData": false,
+        "hasError": false,
+        "renderedBranch": "loading_state"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:18:06.039845Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "stream_builder_transition",
+      "elapsedMs": 1131,
+      "dashboardUid": "landlord-1",
+      "details": {
+        "connectionState": "active",
+        "hasData": true,
+        "hasError": false,
+        "renderedBranch": "dashboard_loaded"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:18:06.261445Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "dashboard_retry_requested",
+      "elapsedMs": 1353,
+      "dashboardUid": "landlord-1",
+      "details": {}
+    },
+    {
+      "timestamp": "2026-11-16T16:18:06.264963Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "dashboard_stream_requested",
+      "elapsedMs": 1356,
+      "dashboardUid": "landlord-1",
+      "details": {}
+    },
+    {
+      "timestamp": "2026-11-16T16:18:06.282953Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "stream_builder_transition",
+      "elapsedMs": 1374,
+      "dashboardUid": "landlord-1",
+      "details": {
+        "connectionState": "waiting",
+        "hasData": true,
+        "hasError": false,
+        "renderedBranch": "dashboard_loaded"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:18:06.337154Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "stream_builder_transition",
+      "elapsedMs": 1429,
+      "dashboardUid": "landlord-1",
+      "details": {
+        "connectionState": "active",
+        "hasData": true,
+        "hasError": false,
+        "renderedBranch": "dashboard_loaded"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:18:06.403910Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "dashboard_overview_disposed",
+      "elapsedMs": 1495,
+      "dashboardUid": "landlord-1",
+      "details": {}
+    },
+    {
+      "timestamp": "2026-11-16T16:18:06.434497Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "dashboard_overview_created",
+      "elapsedMs": 1526,
+      "dashboardUid": "landlord-1",
+      "details": {}
+    },
+    {
+      "timestamp": "2026-11-16T16:18:06.436505Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "dashboard_stream_requested",
+      "elapsedMs": 1528,
+      "dashboardUid": "landlord-1",
+      "details": {}
+    },
+    {
+      "timestamp": "2026-11-16T16:18:06.438504Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "stream_builder_transition",
+      "elapsedMs": 1530,
+      "dashboardUid": "landlord-1",
+      "details": {
+        "connectionState": "waiting",
+        "hasData": false,
+        "hasError": false,
+        "renderedBranch": "loading_state"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:18:06.449239Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "stream_builder_transition",
+      "elapsedMs": 1541,
+      "dashboardUid": "landlord-1",
+      "details": {
+        "connectionState": "done",
+        "hasData": false,
+        "hasError": true,
+        "error": "Bad state: permission-denied",
+        "renderedBranch": "error_state"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:18:06.467344Z",
+      "correlationId": "run_1794845884908",
+      "eventName": "dashboard_overview_disposed",
+      "elapsedMs": 1559,
+      "dashboardUid": "landlord-1",
+      "details": {}
+    }
+  ]
+}

@@ -1,9 +1,22 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../auth/auth_service.dart';
+import '../models/property_address.dart';
 import '../services/property_service.dart';
+import '../services/monthly_billing_repository.dart';
+import '../services/property_payment_details.dart';
+import '../services/landlord_payment_review_repository.dart';
+import '../services/landlord_payment_history_repository.dart';
+import '../services/security_deposit_repository.dart';
+import 'landlord/landlord_dashboard_overview.dart';
+import 'landlord/landlord_payment_review_screen.dart';
+import 'landlord/landlord_payment_history_screen.dart';
+import 'landlord/landlord_security_deposit_screen.dart';
+import 'landlord/monthly_billing_screen.dart';
 import 'landlord/property_details_screen.dart';
+import '../widgets/property_qr_image_upload_field.dart';
 
 class NoAvailableUnitsNotice extends StatelessWidget {
   const NoAvailableUnitsNotice({super.key});
@@ -22,7 +35,9 @@ class NoAvailableUnitsNotice extends StatelessWidget {
 }
 
 class LandlordDashboardScreen extends StatefulWidget {
-  const LandlordDashboardScreen({super.key});
+  const LandlordDashboardScreen({required this.landlordId, super.key});
+
+  final String landlordId;
 
   @override
   State<LandlordDashboardScreen> createState() =>
@@ -32,17 +47,32 @@ class LandlordDashboardScreen extends StatefulWidget {
 class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
   int _currentIndex = 0;
   final PropertyService _propertyService = PropertyService();
+  final LandlordPaymentReviewRepository _paymentReviewRepository =
+      FirebaseLandlordPaymentReviewRepository();
+  final LandlordPaymentHistoryRepository _paymentHistoryRepository =
+      FirebaseLandlordPaymentHistoryRepository();
+  final SecurityDepositRepository _securityDepositRepository =
+      FirebaseSecurityDepositRepository();
 
   // ───────────────────────── ADD PROPERTY DIALOG ─────────────────────────
 
   void _showAddPropertyDialog() {
     final nameCtrl = TextEditingController();
-    final addressCtrl = TextEditingController();
+    final streetAddressCtrl = TextEditingController();
+    final localityCtrl = TextEditingController();
+    final cityCtrl = TextEditingController();
+    final stateCtrl = TextEditingController();
+    final pinCodeCtrl = TextEditingController();
     final mapsCtrl = TextEditingController();
+    final upiIdCtrl = TextEditingController();
+    final upiDisplayNameCtrl = TextEditingController();
     final formKey = GlobalKey<FormState>();
     bool isSaving = false;
+    bool isQrUploading = false;
+    String? upiQrImageUrl;
+    String? qrValidationError;
 
-    showDialog(
+    final dialog = showDialog<void>(
       context: context,
       builder: (dialogCtx) {
         return StatefulBuilder(
@@ -54,39 +84,138 @@ class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
                   key: formKey,
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      Text(
+                        'Property details',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: 8),
                       TextFormField(
                         controller: nameCtrl,
                         decoration: const InputDecoration(
-                          labelText: 'Property Name *',
+                          labelText: 'Property name *',
                           hintText: 'e.g. Green Heights',
                           border: OutlineInputBorder(),
                         ),
-                        validator: (val) => val == null || val.trim().isEmpty
-                            ? 'Enter property name'
-                            : null,
+                        textCapitalization: TextCapitalization.words,
+                        textInputAction: TextInputAction.next,
+                        validator: validatePropertyName,
                       ),
                       const SizedBox(height: 12),
                       TextFormField(
-                        controller: addressCtrl,
+                        controller: streetAddressCtrl,
                         decoration: const InputDecoration(
-                          labelText: 'Address *',
-                          hintText: 'e.g. 124 Main Street, City',
+                          labelText: 'Street address *',
+                          hintText: 'e.g. 124 Main Street',
                           border: OutlineInputBorder(),
                         ),
-                        maxLines: 2,
-                        validator: (val) => val == null || val.trim().isEmpty
-                            ? 'Enter address'
-                            : null,
+                        textCapitalization: TextCapitalization.words,
+                        textInputAction: TextInputAction.next,
+                        validator: validateStreetAddress,
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: localityCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Locality *',
+                          hintText: 'e.g. Indiranagar',
+                          border: OutlineInputBorder(),
+                        ),
+                        textCapitalization: TextCapitalization.words,
+                        textInputAction: TextInputAction.next,
+                        validator: validatePropertyLocality,
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: cityCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'City *',
+                          border: OutlineInputBorder(),
+                        ),
+                        textCapitalization: TextCapitalization.words,
+                        textInputAction: TextInputAction.next,
+                        validator: validatePropertyCity,
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: stateCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'State *',
+                          border: OutlineInputBorder(),
+                        ),
+                        textCapitalization: TextCapitalization.words,
+                        textInputAction: TextInputAction.next,
+                        validator: validatePropertyState,
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: pinCodeCtrl,
+                        keyboardType: TextInputType.number,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                          LengthLimitingTextInputFormatter(6),
+                        ],
+                        decoration: const InputDecoration(
+                          labelText: '6-digit PIN code *',
+                          border: OutlineInputBorder(),
+                        ),
+                        textInputAction: TextInputAction.next,
+                        validator: validatePropertyPinCode,
                       ),
                       const SizedBox(height: 12),
                       TextFormField(
                         controller: mapsCtrl,
+                        keyboardType: TextInputType.url,
                         decoration: const InputDecoration(
-                          labelText: 'Google Maps Link (Optional)',
+                          labelText: 'Google Maps link (optional)',
                           hintText: 'https://maps.google.com/?q=...',
                           border: OutlineInputBorder(),
                         ),
+                        textInputAction: TextInputAction.next,
+                        validator: validateGoogleMapsLink,
+                      ),
+                      const SizedBox(height: 20),
+                      Text(
+                        'Payment details',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: 8),
+                      TextFormField(
+                        controller: upiIdCtrl,
+                        keyboardType: TextInputType.emailAddress,
+                        decoration: const InputDecoration(
+                          labelText: 'Property UPI ID *',
+                          hintText: 'name@bank',
+                          border: OutlineInputBorder(),
+                        ),
+                        textInputAction: TextInputAction.next,
+                        validator: validateUpiId,
+                      ),
+                      const SizedBox(height: 12),
+                      PropertyQrImageUploadField(
+                        imageUrl: upiQrImageUrl,
+                        errorText: qrValidationError,
+                        onChanged: (url) => setDialogState(() {
+                          upiQrImageUrl = url;
+                          qrValidationError = null;
+                        }),
+                        onUploadingChanged: (uploading) {
+                          if (dialogCtx.mounted) {
+                            setDialogState(() => isQrUploading = uploading);
+                          }
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: upiDisplayNameCtrl,
+                        textCapitalization: TextCapitalization.words,
+                        decoration: const InputDecoration(
+                          labelText: 'UPI recipient name *',
+                          border: OutlineInputBorder(),
+                        ),
+                        textInputAction: TextInputAction.done,
+                        validator: validateUpiDisplayName,
                       ),
                     ],
                   ),
@@ -94,22 +223,41 @@ class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
               ),
               actions: [
                 TextButton(
-                  onPressed: () => Navigator.pop(dialogCtx),
+                  onPressed: isSaving || isQrUploading
+                      ? null
+                      : () => Navigator.pop(dialogCtx),
                   child: const Text('Cancel'),
                 ),
                 ElevatedButton(
-                  onPressed: isSaving
+                  onPressed: isSaving || isQrUploading
                       ? null
                       : () async {
                           if (!formKey.currentState!.validate()) return;
+                          final qrImageUrl = upiQrImageUrl;
+                          if (qrImageUrl == null) {
+                            setDialogState(
+                              () => qrValidationError =
+                                  'Upload a QR image to continue.',
+                            );
+                            return;
+                          }
                           setDialogState(() => isSaving = true);
                           try {
                             await _propertyService.createProperty(
                               name: nameCtrl.text.trim(),
-                              address: addressCtrl.text.trim(),
+                              propertyAddress: PropertyAddress(
+                                streetAddress: streetAddressCtrl.text,
+                                locality: localityCtrl.text,
+                                city: cityCtrl.text,
+                                state: stateCtrl.text,
+                                pinCode: pinCodeCtrl.text,
+                              ),
+                              upiId: upiIdCtrl.text.trim(),
+                              upiQrImageUrl: qrImageUrl,
+                              upiDisplayName: upiDisplayNameCtrl.text.trim(),
                               googleMapsLink: mapsCtrl.text.trim(),
                             );
-                            if (!mounted) return;
+                            if (!mounted || !dialogCtx.mounted) return;
                             Navigator.pop(dialogCtx);
                             ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(
@@ -117,6 +265,7 @@ class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
                               ),
                             );
                           } catch (e) {
+                            if (!mounted || !dialogCtx.mounted) return;
                             setDialogState(() => isSaving = false);
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
@@ -131,7 +280,7 @@ class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
                           height: 18,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Text('Create'),
+                      : const Text('Save Property'),
                 ),
               ],
             );
@@ -139,6 +288,17 @@ class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
         );
       },
     );
+    dialog.whenComplete(() {
+      nameCtrl.dispose();
+      streetAddressCtrl.dispose();
+      localityCtrl.dispose();
+      cityCtrl.dispose();
+      stateCtrl.dispose();
+      pinCodeCtrl.dispose();
+      mapsCtrl.dispose();
+      upiIdCtrl.dispose();
+      upiDisplayNameCtrl.dispose();
+    });
   }
 
   // ───────────────────────── ACCEPT REQUEST DIALOG ─────────────────────────
@@ -150,6 +310,7 @@ class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
   }) {
     String? selectedUnitId;
     DateTime joiningDate = DateTime.now();
+    String securityDepositAmount = '';
     bool isSubmitting = false;
 
     showDialog(
@@ -239,6 +400,21 @@ class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
                           ),
                         ],
                       ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        key: const Key('security-deposit-required-amount'),
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        decoration: const InputDecoration(
+                          labelText: 'Security deposit (₹) *',
+                          hintText: 'Enter 0 if no deposit is required',
+                          helperText: 'Partial installments are supported.',
+                          border: OutlineInputBorder(),
+                        ),
+                        onChanged: (value) =>
+                            securityDepositAmount = value.trim(),
+                      ),
                     ],
                   );
                 },
@@ -253,6 +429,20 @@ class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
                       ? null
                       : () async {
                           setDialogState(() => isSubmitting = true);
+                          final depositPaise = parseRupeesToPaise(
+                            securityDepositAmount,
+                          );
+                          if (depositPaise == null) {
+                            setDialogState(() => isSubmitting = false);
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Enter a valid deposit amount with up to 2 decimal places.',
+                                ),
+                              ),
+                            );
+                            return;
+                          }
                           final dateStr =
                               '${joiningDate.year}-${joiningDate.month.toString().padLeft(2, '0')}-${joiningDate.day.toString().padLeft(2, '0')}';
                           try {
@@ -260,8 +450,9 @@ class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
                               joinRequestId: joinRequestId,
                               unitId: selectedUnitId!,
                               joiningDate: dateStr,
+                              securityDepositRequiredPaise: depositPaise,
                             );
-                            if (!mounted) return;
+                            if (!mounted || !dialogCtx.mounted) return;
                             Navigator.pop(dialogCtx);
                             ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(
@@ -271,6 +462,7 @@ class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
                               ),
                             );
                           } catch (e) {
+                            if (!mounted || !dialogCtx.mounted) return;
                             setDialogState(() => isSubmitting = false);
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(content: Text('Failed to accept: $e')),
@@ -293,140 +485,21 @@ class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
     );
   }
 
-  // ───────────────────────── TAB 1: PROPERTIES ─────────────────────────
+  // ───────────────────────── TAB 1: DASHBOARD ─────────────────────────
 
-  Widget _buildPropertiesTab() {
-    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: _propertyService.getLandlordPropertiesStream(),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Center(child: CircularProgressIndicator());
-        }
-
-        final properties = snapshot.data?.docs ?? [];
-        if (properties.isEmpty) {
-          return Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.apartment, size: 64, color: Colors.grey.shade400),
-                const SizedBox(height: 12),
-                Text(
-                  'No properties added yet.',
-                  style: Theme.of(context).textTheme.titleMedium
-                      ?.copyWith(color: Colors.grey.shade600),
-                ),
-                const SizedBox(height: 16),
-                ElevatedButton.icon(
-                  icon: const Icon(Icons.add),
-                  label: const Text('Add First Property'),
-                  onPressed: _showAddPropertyDialog,
-                ),
-              ],
+  Widget _buildDashboardTab() {
+    return LandlordDashboardOverview(
+      landlordId: widget.landlordId,
+      onAddProperty: _showAddPropertyDialog,
+      onOpenProperty: (property) {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => PropertyDetailsScreen(
+              propertyId: property.id,
+              propertyData: property.data,
             ),
-          );
-        }
-
-        return ListView.separated(
-          padding: const EdgeInsets.all(16),
-          itemCount: properties.length,
-          separatorBuilder: (_, __) => const SizedBox(height: 12),
-          itemBuilder: (context, index) {
-            final prop = properties[index];
-            final data = prop.data();
-            final name = data['name'] ?? 'Unnamed';
-            final address = data['address'] ?? '';
-            final joinCode = data['joinCode'] ?? '';
-
-            return Card(
-              elevation: 2,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(12),
-                onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => PropertyDetailsScreen(
-                        propertyId: prop.id,
-                        propertyData: data,
-                      ),
-                    ),
-                  );
-                },
-                child: Padding(
-                  padding: const EdgeInsets.all(16.0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Expanded(
-                            child: Text(
-                              name,
-                              style: const TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.blue.shade50,
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: Colors.blue.shade200),
-                            ),
-                            child: Text(
-                              'Code: $joinCode',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                                color: Colors.blueAccent,
-                                letterSpacing: 1,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        address,
-                        style: TextStyle(
-                          color: Colors.grey.shade700,
-                          fontSize: 14,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          Text(
-                            'Manage Units',
-                            style: TextStyle(
-                              color: Theme.of(context).colorScheme.primary,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          Icon(
-                            Icons.arrow_forward_ios,
-                            size: 14,
-                            color: Theme.of(context).colorScheme.primary,
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            );
-          },
+          ),
         );
       },
     );
@@ -624,9 +697,14 @@ class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text(
-          _currentIndex == 0 ? 'Properties & Rooms' : 'Join Requests',
-        ),
+        title: Text(switch (_currentIndex) {
+          0 => 'Dashboard',
+          1 => 'Join Requests',
+          2 => 'Monthly Billing',
+          3 => 'Payment Review',
+          4 => 'Security Deposits',
+          _ => 'Payment History',
+        }),
         actions: [
           IconButton(
             icon: const Icon(Icons.logout),
@@ -635,9 +713,18 @@ class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
           ),
         ],
       ),
-      body: _currentIndex == 0
-          ? _buildPropertiesTab()
-          : _buildJoinRequestsTab(),
+      body: switch (_currentIndex) {
+        0 => _buildDashboardTab(),
+        1 => _buildJoinRequestsTab(),
+        2 => MonthlyBillingScreen(repository: _propertyService),
+        3 => LandlordPaymentReviewScreen(repository: _paymentReviewRepository),
+        4 => LandlordSecurityDepositScreen(
+          repository: _securityDepositRepository,
+        ),
+        _ => LandlordPaymentHistoryScreen(
+          repository: _paymentHistoryRepository,
+        ),
+      },
       floatingActionButton: _currentIndex == 0
           ? FloatingActionButton.extended(
               onPressed: _showAddPropertyDialog,
@@ -650,14 +737,34 @@ class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
         onDestinationSelected: (idx) => setState(() => _currentIndex = idx),
         destinations: const [
           NavigationDestination(
-            icon: Icon(Icons.apartment_outlined),
-            selectedIcon: Icon(Icons.apartment),
-            label: 'Properties',
+            icon: Icon(Icons.dashboard_outlined),
+            selectedIcon: Icon(Icons.dashboard),
+            label: 'Dashboard',
           ),
           NavigationDestination(
             icon: Icon(Icons.mark_email_unread_outlined),
             selectedIcon: Icon(Icons.mark_email_unread),
             label: 'Join Requests',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.receipt_long_outlined),
+            selectedIcon: Icon(Icons.receipt_long),
+            label: 'Billing',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.fact_check_outlined),
+            selectedIcon: Icon(Icons.fact_check),
+            label: 'Review',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.lock_outline),
+            selectedIcon: Icon(Icons.lock),
+            label: 'Deposits',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.history_outlined),
+            selectedIcon: Icon(Icons.history),
+            label: 'History',
           ),
         ],
       ),

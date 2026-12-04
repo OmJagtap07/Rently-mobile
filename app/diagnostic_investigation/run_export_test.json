@@ -1,0 +1,24 @@
+{
+  "correlationId": "export_test",
+  "eventCount": 2,
+  "events": [
+    {
+      "timestamp": "2026-11-16T16:32:53.284254Z",
+      "correlationId": "export_test",
+      "eventName": "run_started",
+      "elapsedMs": 0,
+      "details": {
+        "correlationId": "export_test"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:53.286484Z",
+      "correlationId": "export_test",
+      "eventName": "test_event",
+      "elapsedMs": 2,
+      "details": {
+        "item": "sample"
+      }
+    }
+  ]
+}

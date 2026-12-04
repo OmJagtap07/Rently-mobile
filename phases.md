@@ -1,8 +1,8 @@
 # Rently — Implementation Phases
 
 **Status:** Planning  
-**Version:** 1.0  
-**Date:** 25 September 2026
+**Version:** 1.2
+**Date:** 14 November 2026
 
 ## Implementation Rule
 
@@ -233,8 +233,43 @@ Expose financial history.
 - Tenant payment history.
 - Landlord tenant history.
 - Property financial history.
-- Monthly reports.
-- Expense integration.
+- Use the centrally defined IANA timezone `Asia/Kolkata` (India Standard Time,
+  UTC+05:30) for all property financial reports. This is an application/backend
+  policy; do not add a property timezone field, landlord selection flow, or
+  timezone migration.
+- Monthly reports: count each finalized rent charge once by `billingMonth`
+  using its current effective total, including later lifecycle statuses;
+  exclude drafts and do not count adjustments separately.
+- Count only verified payments as collected, grouped by the `Asia/Kolkata`
+  calendar month containing `submittedAt`, not `reviewedAt`. Report pending
+  verification separately by that same month with both count and nominal
+  amount; pending and rejected attempts do not reduce outstanding.
+- Convert the requested IST month start and next-month start to UTC and query
+  `submittedAt` over `[start, end)`. Use cursor pagination with deterministic
+  ordering; do not group by UTC, device-local, or server-local month and do not
+  create report snapshots.
+- Group outstanding balances by `billingMonth`, subtracting verified payments
+  from each current effective bill total. Report overdue only when balance is
+  positive and `dueDate` is earlier than the current UTC date; do not rely
+  solely on stored bill status.
+- Exclude net property cash flow from this reporting scope.
+- Add focused tests for IST month boundaries and UTC query intervals,
+  independent of device/server timezone; November submission verified in
+  December; status-specific verified, pending, and rejected totals; pending
+  count and nominal amount; outstanding exclusion of pending/rejected attempts;
+  replacement attempts; and deterministic cursor pagination.
+- Expense integration using the trusted create, correct, archive, and
+  unarchive operations defined in cloud-functions.md. Creation appends an
+  immutable version-0 event with an initial `after` snapshot and no `before`;
+  correction, archive, and unarchive append full before/after audit events.
+- Anchor post-deployment expenses to `after.date` in their creation event;
+  anchor pre-deployment expenses to `before.date` in their first actual
+  correction event, without fabricating a migration event; until that
+  correction exists, use the current date as the baseline anchor. Later
+  corrections and archive/unarchive do not change the anchor.
+- Include archived expenses in historical reports and count each current
+  effective expense once in its original reporting period; preserve existing
+  expenses as the baseline without fabricating pre-rollout audit events.
 - Historical tenant archive views.
 
 ### Exit criteria

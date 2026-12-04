@@ -1,9 +1,9 @@
 # Rently 2.0 — Authorization Model (Phase 2, Frozen)
 
 **Status:** Frozen for implementation
-**Version:** 1.1
-**Date:** 26 September 2026
-**Depends on:** `schema.md` v1.3
+**Version:** 1.9 — structured property address and QR image support
+**Date:** 27 November 2026
+**Depends on:** `schema.md` v1.12
 **Precedes:** `cloud-functions.md`, `firestore.rules`
 
 ---
@@ -39,14 +39,21 @@ A 🟢 update permission never means "any field on this document." Every such ro
 
 | Operation | Landlord | Tenant |
 |---|---|---|
-| Create | 🟢 (own `landlordId`) | — |
+| Create | 🟢 own `landlordId`; valid structured address and required UPI details including QR image URL | — |
 | Read (`get`, by ID) | 🟢 own | 🟢 only if a `joinRequests` or `leases` doc already links this tenant to the property (via `get()` cross-check) |
 | Read (`list`/query) | 🟢 `where('landlordId','==', uid)` | — (see discovery note) |
-| Update | 🟢 own, all fields except... | — |
+| Update | 🟢 own, allowed property fields; supplied structured address fields must be complete and valid; UPI ID and recipient remain valid when the QR URL is replaced or removed | — |
+| Read UPI configuration | — | 🟢 through the existing linked-property read; read-only |
 | Update `joinCode` | 🔒 (regenerating a code is a `resolveJoinCode`-adjacent concern; kept simple by disallowing client rewrite for now — reconsider if a "regenerate code" feature is added) | — |
 | Delete | — (never — use `status: 'archived'`) | — |
 
 **Property discovery (before any relationship exists):** a tenant entering a join code has no `joinRequests`/`leases` doc yet, so no rule can key off one. This is why discovery is 🔒 `resolveJoinCode()` (§ cloud-functions.md) rather than a Firestore query — it also prevents a client from running `where('joinCode','==', code)` against the whole collection, which would require a `list`-permitting rule that leaks every property's existence to any authenticated user.
+
+Property UPI configuration is writable only by the owning landlord. New
+properties require all three valid UPI fields. Existing properties without
+these fields remain readable and may be updated in other allowed fields; the
+owning landlord must configure all three together before tenants can use their
+payment information.
 
 ---
 
@@ -99,15 +106,23 @@ Both creation and termination are 🔒 because each must atomically touch `lease
 | Operation | Landlord | Tenant |
 |---|---|---|
 | Create (`draft`) | 🟢 own-property lease | — |
-| Update `lineItems`/`subtotal` while `status == 'draft'` | 🟢 own | — |
+| Update `lineItems`/`subtotal`/`total` while `status == 'draft'` | 🟢 own | — |
 | Read | 🟢 own-property | 🟢 own |
 | `draft` → `finalized` | 🔒 `finalizeRentCharge()` only | — |
 | Update `lateFineTotal`/`total` (via fine) | 🔒 `applyManualFine()` / scheduled auto-fine job only | — |
 | Update `adjustmentTotal`/`total` (via adjustment) | 🔒 `applyAdjustment()` only | — |
 | `finalized/due/overdue` → `payment_pending` | 🔒 (side effect of `payments` create — see §7) | — |
-| `payment_pending` → `paid`/`due`/`overdue` | 🔒 `verifyUpiPayment()` / `verifyGatewayPayment()` only | — |
+| `payment_pending` → `paid`/`due`/`overdue` | 🔒 `verifyUpiPayment()` only | — |
 | `due` → `overdue`, `finalized` → `due` | 🔒 scheduled job only | — |
 | Delete | — | — |
+
+Draft creation stores the billing-month due date (the 10th) and a provisional
+`total` equal to `subtotal`. Drafts allow at most 10 line items; Rules validate
+each item's exact shape, type, and integer-paise amount, the subtotal sum, and
+the provisional total. Draft edits may update `lineItems`, `subtotal`, and
+`total` together, but must still satisfy the same validation. Finalization
+revalidates the line items server-side and writes the authoritative totals and
+due date.
 
 ### 6.1 Subcollection `fineApplications`
 
@@ -132,16 +147,107 @@ Both paths are 🔒, not just the automatic one — a manual fine still has to u
 
 | Operation | Landlord | Tenant |
 |---|---|---|
-| Create | — | 🟢 own (`status` must be created as `pending_verification`; `verifiedAt`/`verifiedBy`/`rejectionReason` must be absent) |
+| Create UPI payment | 🔒 `createUpiPayment()` only | 🔒 `createUpiPayment()` only |
 | Read | 🟢 own-property | 🟢 own |
-| Update `status` → `verified`/`rejected` (method `upi_qr`) | 🔒 `verifyUpiPayment()` only | — |
-| Update `status` → `verified`/`failed` (method `gateway`) | — | 🔒 `verifyGatewayPayment()` only (server-initiated, no human actor) |
-| Update any other field | — | — |
+| Update `status` → `verified`/`rejected` (method `upi_qr`) | 🔒 `verifyUpiPayment()` only, owning landlord | — |
+| Update payment, proof, snapshots, or cleanup state | 🔒 backend only | 🔒 backend only |
 | Delete | — | — |
 
-Payment *creation* is 🟢 because it's a single isolated document with no side effects yet — the side effect (flipping `rentCharges.status` to `payment_pending`) is handled inside the same client-triggered flow as a Cloud Function call (`createUpiPayment()`/`createGatewayPayment()`, see `cloud-functions.md`) rather than a raw Firestore write, precisely so that step is also transactional. Verification is 🔒 for the reason established earlier in this thread: it must atomically update both the `payments` doc and the parent `rentCharges` doc, and — critically — a client "success" report must never be trusted for gateway payments.
+Payment creation is 🔒 even though a payment document is involved, because
+creating it must atomically consume a single-use upload intent, claim the UTR,
+and transition the bill to `payment_pending`. Firestore Rules deny direct
+client create, update, and delete for every role. The owning landlord's
+verification or rejection is performed by `verifyUpiPayment()` in a
+transaction; clients cannot directly set payment or bill state.
 
-**Important Note regarding Cloudinary:** The payment document remains fully protected by this authorization model. The tenant must not be able to arbitrarily create or modify payment records outside the approved payment Cloud Function flow. Do not weaken the existing Firestore authorization model just because the image is stored externally in Cloudinary.
+`verifyUpiPayment()` requires an authenticated landlord whose UID is the
+payment's `landlordId`. Before either decision, it must independently verify
+that `payment.rentChargeId` identifies the linked rent charge, the payment's
+tenant and landlord IDs match that bill, and the rent charge references the
+same tenant, landlord, lease, property, and unit as the payment. The lease
+must reference the same tenant, landlord, property, and unit; the property
+must belong to that landlord; and the unit must belong to that property and
+landlord with its `currentLeaseId` and status consistent with the linked
+lease under schema.md §§3 and 5 (ending a lease clears its `currentLeaseId`).
+Mismatched or missing linked records are rejected. Payment IDs copied
+into denormalized fields are not sufficient evidence of ownership.
+
+`paymentUploadIntents`, `rentCharges/{id}/upiReferences`, and
+`paymentProofCleanupOutbox` are server-only. The tenant receives a scoped
+10-minute upload token only after `preparePaymentProofUpload()` authorizes an
+eligible bill and validates the declared format and size against JPG, JPEG,
+PNG, or WebP and 5 MB (5,000,000 bytes). A server-mediated upload endpoint
+must enforce the token expiry before forwarding the upload to Cloudinary; the
+Cloudinary API secret and direct Cloudinary signature are never exposed to
+Flutter. The persisted intent expires after 15 minutes, independently of the
+upload token, and cannot be consumed after expiry. Cloudinary upload success
+does not create a payment or mark a bill paid. No cleanup task may delete
+proof referenced by a verified payment.
+
+`createUpiPayment()` requires a trimmed 6–30 character ASCII alphanumeric UTR;
+the trimmed submitted value is stored and its uppercase form is used for
+per-bill uniqueness. Only the owning landlord may approve or reject a payment
+through `verifyUpiPayment()`, using one of the frozen rejection reason codes.
+For the six predefined reasons, `rejectionExplanation` must be absent and a
+supplied value, including a blank string, is rejected. The `other` reason
+requires a trimmed 10–500 character explanation, which alone is retained and
+shown with the selected reason to the tenant. A rejection alone must not
+assign or imply a fraud label.
+
+For all property financial reports, the centrally defined IANA reporting
+timezone is `Asia/Kolkata` (India Standard Time, UTC+05:30); it is an
+application/backend policy, not property data. Do not use device-local or
+server-local time.
+
+Use `submittedAt` to group payments into the `Asia/Kolkata` calendar month.
+Only `status == 'verified'` payments count as collected. Report
+`pending_verification` separately with both count and nominal `totalPaid`
+amount; pending and rejected attempts do not reduce outstanding. `reviewedAt`
+is the landlord's decision time and does not determine collection month. A
+November submission verified in December remains attributed to November, and
+each replacement attempt has its own payment record and submission date.
+Convert the start of the requested IST month and the next IST month to UTC
+instants, then query `submittedAt` over `[start, end)`. Do not group by UTC
+calendar month.
+
+Count each finalized rent charge once by `billingMonth` using its current
+effective total, including later lifecycle states; exclude drafts and do not
+count adjustments separately. Outstanding is current bill total less linked
+verified `totalPaid`, floored at zero and grouped by `billingMonth`. A bill is
+overdue for reporting only when outstanding is positive and its `dueDate` is
+earlier than the current UTC date; do not rely solely on stored bill status.
+Archived expenses remain included and use the approved original-period
+anchors. Reports are on-demand and cursor-paginated, without report snapshots;
+net property cash flow is excluded. These read/report rules do not grant
+clients additional write access.
+
+---
+
+## 7.1 `securityDeposits`, `securityDepositAttempts`, and deposit events
+
+| Operation | Owning landlord | Lease tenant | Other users |
+|---|---|---|---|
+| Read `securityDeposits/{leaseId}` | 🟢 own property | 🟢 own lease | — |
+| Read `securityDepositAttempts/{attemptId}` | 🟢 own property | 🟢 own lease | — |
+| Read attempt `events` subcollection | 🟢 owning landlord | 🟢 owning tenant | — |
+| Create, update, or delete aggregate, attempt, or event | 🔒 backend callables only | 🔒 backend callables only | — |
+| Read/write `securityDepositUtrClaims` | 🔒 backend only | 🔒 backend only | 🔒 backend only |
+
+`securityDeposits` and attempt documents are readable only where their
+denormalized `landlordId` or `tenantId` matches the authenticated user's
+corresponding role and UID. Collection queries must be scoped by the matching
+owner field; unscoped queries are denied by Firestore Rules. The event rule
+resolves ownership through its parent attempt. UTR claim hashes are
+server-only and are not exposed to either account.
+
+`acceptJoinRequest()` creates the deposit aggregate in the same transaction
+as lease activation, with zero verified amount. `prepareSecurityDepositProofUpload()`
+and `submitSecurityDepositPayment()` are tenant-only and independently verify
+the caller's active lease and ownership. Only `reviewSecurityDepositPayment()`
+can accept or reject an attempt, and it requires the authenticated UID to own
+the linked property and lease. Firestore Rules deny direct client writes to
+the aggregate, attempts, audit events, and uniqueness claims. Deposit
+operations do not write rent charges or ordinary payment documents.
 
 ---
 
@@ -149,11 +255,37 @@ Payment *creation* is 🟢 because it's a single isolated document with no side 
 
 | Operation | Landlord | Tenant |
 |---|---|---|
-| Create / Read / Update (own-property) | 🟢 | — |
-| Archive (`status → 'archived'`) | 🟢 | — |
-| Hard delete | — | — |
+| Read own expenses and their audit events | 🟢 | — |
+| Create through `createExpense` | 🔒 | — |
+| Correct through `correctExpense` | 🔒 | — |
+| Archive / unarchive through their dedicated callables | 🔒 | — |
+| Direct client create, update, or delete of expenses or audit events | — | — |
 
-No cross-document consequences, so still entirely 🟢 — but hard delete is removed and replaced with the same soft-delete pattern as `properties`/`leases`, so `expenses` no longer contradicts schema.md §0's "nothing is ever hard-deleted" rule (a real inconsistency flagged in review).
+Client reads are limited to expenses whose denormalized `landlordId` matches
+the authenticated landlord and whose referenced property is owned by that
+landlord. Audit-event reads are limited to the events beneath those readable
+expenses. Tenants have no expense or expense-audit access.
+
+Firestore Rules must deny all client writes to `expenses` and
+`expenses/{expenseId}/auditEvents`; trusted backend operations using the Admin
+SDK are the only write path. Each callable authenticates the landlord role.
+Existing-expense operations verify both the expense `landlordId` and
+referenced property owner; `createExpense` verifies property ownership before
+setting `landlordId`. No operation relies on a current lease, tenant, or unit
+occupant.
+
+Expense creation, correction, archive, and unarchive are distinct trusted
+operations. Corrections require an immutable before/after audit event, and
+archive/unarchive each require their own event. Hard deletion remains denied.
+`createExpense` atomically creates the expense and its immutable version-0
+creation event; only that event omits `before`. Archived expenses remain part
+of historical reports. Reports count the current effective expense once and
+group it by the month containing its immutable anchor: `after.date` from the
+creation event for new expenses, or `before.date` from the first actual
+correction event for pre-deployment expenses; do not fabricate a migration
+event. Until a legacy expense has a correction event, use its current `date`;
+later date corrections and
+archive/unarchive events do not change the anchor.
 
 ---
 
@@ -168,6 +300,15 @@ No cross-document consequences, so still entirely 🟢 — but hard delete is re
 | Delete | — | — |
 
 Neither role should ever be able to write a notification claiming to be "for" another user, so creation is fully server-side.
+
+### Device tokens and delivery outbox
+
+`users/{uid}/deviceTokens/{tokenHash}` and
+`notificationDeliveries/{notificationId}` (including its `devices` subcollection)
+are server-only. Clients register or unregister only their own FCM token through
+authenticated `registerDeviceToken()` / `unregisterDeviceToken()` callables;
+Rules deny direct reads and writes to token and delivery records. Scheduled and
+delivery functions use Admin SDK transactions and writes.
 
 ---
 
@@ -185,29 +326,65 @@ Callable (user-triggered):
   finalizeRentCharge()
   applyManualFine()
   applyAdjustment()
-  preparePaymentProofUpload() (authorizes Cloudinary upload)
-  createUpiPayment()          (wraps payments.create + rentCharges → payment_pending)
-  verifyUpiPayment()
-  createGatewayPayment()
-  verifyGatewayPayment()
+  preparePaymentProofUpload() (creates tenant/bill-scoped upload intent)
+  createUpiPayment()          (consumes intent + claims UTR + bill → payment_pending)
+  verifyUpiPayment()          (owning landlord accepts/rejects)
 
 Scheduled:
   send25thLandlordReminder()
   send1stTenantNotifications()
   updateOverdueCharges()          (finalized → due → overdue)
   applyConfiguredLateFines()      (ruleSource: 'configured')
+  recoverPaymentProofCleanup()    (rejected/expired proof cleanup)
 ```
 
 ---
 
 ## 11. Notes carried forward from design discussion
 
-- `payment_pending` is a single status that must cover *both* payment methods — a gateway attempt in flight blocks adjustments exactly the same way a submitted UPI proof does (this generalization was confirmed during the adjustment-total discussion and applies here too).
+- `payment_pending` is the UPI state for a submitted proof awaiting landlord
+  review. UPI submission and owning-landlord approval/rejection are in scope
+  through the callable contracts. Gateway payment integration, gateway
+  verification, webhooks, and automated reconciliation remain deferred to
+  provider selection.
 - `cancelled` is deliberately **not** a `rentCharges` status yet — no confirmed product requirement (schema.md §12). If one emerges, it needs its own authorization row and function (`cancelRentCharge()`) designed before it's added anywhere.
 - **RESOLVED:** a tenant's other `pending` join requests auto-reject the moment one is accepted, as part of `acceptJoinRequest()`'s transaction (schema.md §4, cloud-functions.md §3). No longer an open item.
 - **RESOLVED:** `users` document creation and role assignment are both 🔒, handled atomically by `completeOnboarding()` (§1, cloud-functions.md §2) — this closes the role/custom-claim circularity (need a role to call a function that assigns a role) that existed in v1.0 of this document.
 
 ## 12. Changelog
+
+**v1.9 — structured property address and QR image support:**
+- Require validated structured address fields on new properties while retaining
+  read compatibility for existing property documents.
+- Keep QR image assets in Cloudinary, storing only the secure URL in the
+  existing property field; only owning landlords can replace or remove it.
+
+**v1.8 — security-deposit collection:**
+- Added role-scoped reads for deposit aggregates, attempts, and audit events;
+  all writes and UTR uniqueness claims remain server-only.
+- Added callable ownership boundaries for tenant submission and owning-
+  landlord review, independent of lease activation.
+
+**v1.7** (fixed India reporting timezone policy):
+- Set `Asia/Kolkata` as the centrally defined timezone for all property financial reporting without changing property authorization or schema fields.
+
+**v1.5** (expense creation reporting-period anchor contract):
+- Required `createExpense` to create the expense and its immutable version-0 creation event atomically.
+- Clarified that the creation event omits `before`; client write restrictions remain unchanged.
+
+**v1.4** (approved expense correction audit contract):
+- Restricted expense creation and all mutations to trusted backend callables.
+- Limited client reads to the owning landlord and denied client writes to expenses and their audit events.
+
+**v1.3** (approved UPI payment defaults):
+- Added upload format/size limits and independent 10-minute upload-permission and 15-minute intent expiries.
+- Added UTR format/length validation, reason-coded landlord rejection, and the required explanation and tenant-notification behavior for `other`.
+- Documented that rejected payments do not imply fraud and specified five-attempt cleanup behavior in schema.md.
+
+**v1.2** (UPI payment submission contract):
+- Changed payment creation from client-writable to callable-only; Rules deny all direct client payment writes.
+- Added server-only authorization for upload intents, per-bill UTR claims, and proof-cleanup outbox tasks.
+- Limited the active payment contract to UPI and the owning landlord's callable verification/rejection.
 
 **v1.1** (this revision, per architecture audit):
 - `users` document creation changed from 🟢 to 🔒 (`completeOnboarding()`) — closes the role/custom-claim circularity (§1).

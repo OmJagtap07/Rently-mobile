@@ -8,7 +8,8 @@
     "shell": "npm run build && firebase functions:shell",
     "start": "npm run shell",
     "deploy": "firebase deploy --only functions",
-    "logs": "firebase functions:log", "test": "jest"
+    "logs": "firebase functions:log", "test": "jest",
+    "preflight:reporting": "npm run build && node lib/reporting_preflight_cli.js"
   },
   "engines": {
     "node": "24"

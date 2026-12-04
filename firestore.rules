@@ -1,11 +1,11 @@
 rules_version = '2';
 
-// Rently 2.0 — Firestore Security Rules v1.1
+// Rently 2.0 — Firestore Security Rules v1.3
 //
 // Source of truth:
-// - schema.md v1.3
-// - authorization.md v1.1
-// - cloud-functions.md v1.1
+// - schema.md v1.10
+// - authorization.md v1.7
+// - cloud-functions.md v1.9
 //
 // SECURITY MODEL
 // 1. These rules protect DIRECT client access to Firestore.
@@ -76,6 +76,15 @@ service cloud.firestore {
       return lease != null && lease.unitId == unitId;
     }
 
+    function hasValidFinancialRevision(propertyData) {
+      return !('financialRevision' in propertyData)
+             || (
+               propertyData.financialRevision is int
+               && propertyData.financialRevision >= 0
+               && propertyData.financialRevision <= 9007199254740991
+             );
+    }
+
     // ───────────────────────── USERS ─────────────────────────
     // User document creation is completeOnboarding()-only.
     // Role and activeLeaseId are never directly client-writable.
@@ -98,9 +107,101 @@ service cloud.firestore {
 
     // ───────────────────────── PROPERTIES ─────────────────────────
 
+    function isValidPropertyQrImageUrl(value) {
+      return value is string
+             && value.size() <= 2048
+             && value.matches(
+               '^https://([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(:[0-9]{1,5})?/[^\\s]*$'
+             );
+    }
+
+    function isValidPropertyUpiConfig(propertyData) {
+      return propertyData.keys().hasAll([
+                       'upiId',
+                       'upiQrImageUrl',
+                       'upiDisplayName'
+                     ])
+                    && propertyData.upiId is string
+                    && propertyData.upiId.matches(
+                      '^[A-Za-z0-9._-]{2,100}@[A-Za-z0-9.-]{2,100}$'
+                    )
+                    && isValidPropertyQrImageUrl(propertyData.upiQrImageUrl)
+                    && propertyData.upiDisplayName is string
+                    && propertyData.upiDisplayName.size() > 0
+                    && propertyData.upiDisplayName.size() <= 100
+                    && propertyData.upiDisplayName.matches('.*[^\\s].*');
+    }
+
+    function isValidPropertyUpiDetails(propertyData) {
+      return propertyData.keys().hasAll(['upiId', 'upiDisplayName'])
+             && propertyData.upiId is string
+             && propertyData.upiId.matches(
+               '^[A-Za-z0-9._-]{2,100}@[A-Za-z0-9.-]{2,100}$'
+             )
+             && propertyData.upiDisplayName is string
+             && propertyData.upiDisplayName.size() > 0
+             && propertyData.upiDisplayName.size() <= 100
+             && propertyData.upiDisplayName.matches('.*[^\\s].*')
+             && (
+               !('upiQrImageUrl' in propertyData)
+               || propertyData.upiQrImageUrl == null
+               || isValidPropertyQrImageUrl(propertyData.upiQrImageUrl)
+             );
+    }
+
+    function isValidPropertyGoogleMapsLink(propertyData) {
+      return !('googleMapsLink' in propertyData)
+             || propertyData.googleMapsLink == null
+             || (
+               propertyData.googleMapsLink is string
+               && propertyData.googleMapsLink.size() <= 2048
+               && propertyData.googleMapsLink.matches(
+                 '^https://(([A-Za-z0-9-]+\\.)*google\\.com|([A-Za-z0-9-]+\\.)*goo\\.gl)(:[0-9]{1,5})?(/[^\\s]*)?$'
+               )
+             );
+    }
+
+    function isValidPropertyAddress(propertyData) {
+      return propertyData.keys().hasAll([
+                       'name',
+                       'address',
+                       'streetAddress',
+                       'locality',
+                       'city',
+                       'state',
+                       'pinCode'
+                     ])
+             && propertyData.name is string
+             && propertyData.name.size() > 0
+             && propertyData.name.size() <= 100
+             && propertyData.address is string
+             && propertyData.address.size() > 0
+             && propertyData.address.size() <= 500
+             && propertyData.streetAddress is string
+             && propertyData.streetAddress.size() > 0
+             && propertyData.streetAddress.size() <= 160
+             && propertyData.locality is string
+             && propertyData.locality.size() > 0
+             && propertyData.locality.size() <= 100
+             && propertyData.city is string
+             && propertyData.city.size() > 0
+             && propertyData.city.size() <= 100
+             && propertyData.state is string
+             && propertyData.state.size() > 0
+             && propertyData.state.size() <= 100
+             && propertyData.pinCode is string
+             && propertyData.pinCode.matches('^[0-9]{6}$')
+             && isValidPropertyGoogleMapsLink(propertyData);
+    }
+
     match /properties/{propertyId} {
       allow create: if isLandlord()
-                    && request.resource.data.landlordId == request.auth.uid;
+                    && request.resource.data.landlordId == request.auth.uid
+                    && request.resource.data.financialRevision == 0
+                    && hasValidFinancialRevision(request.resource.data)
+                    && isValidPropertyAddress(request.resource.data)
+                    && isValidPropertyGoogleMapsLink(request.resource.data)
+                    && isValidPropertyUpiConfig(request.resource.data);
 
       allow read: if
         (isLandlord()
@@ -116,11 +217,47 @@ service cloud.firestore {
                     && onlyChangedFields([
                       'name',
                       'address',
+                      'streetAddress',
+                      'locality',
+                      'city',
+                      'state',
+                      'pinCode',
                       'googleMapsLink',
                       'status',
                       'lateFineConfig',
+                      'upiId',
+                      'upiQrImageUrl',
+                      'upiDisplayName',
                       'updatedAt'
-                    ]);
+                    ])
+                    && (
+                     !request.resource.data.diff(resource.data)
+                       .affectedKeys()
+                       .hasAny([
+                         'upiId',
+                         'upiQrImageUrl',
+                         'upiDisplayName'
+                       ])
+                     || isValidPropertyUpiDetails(request.resource.data)
+                    )
+                    && (
+                     !request.resource.data.diff(resource.data)
+                       .affectedKeys()
+                       .hasAny([
+                         'streetAddress',
+                         'locality',
+                         'city',
+                         'state',
+                         'pinCode'
+                       ])
+                     || isValidPropertyAddress(request.resource.data)
+                    )
+                    && (
+                     !request.resource.data.diff(resource.data)
+                       .affectedKeys()
+                       .hasAny(['googleMapsLink'])
+                     || isValidPropertyGoogleMapsLink(request.resource.data)
+                    );
 
       allow delete: if false;
     }
@@ -209,42 +346,47 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Security deposits are separate from rent charges and payments.
+    // All writes and decisions are performed by authenticated callables.
+    match /securityDeposits/{leaseId} {
+      allow read: if
+        (isLandlord() && resource.data.landlordId == request.auth.uid)
+        ||
+        (isTenant() && resource.data.tenantId == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    match /securityDepositAttempts/{attemptId} {
+      allow read: if
+        (isLandlord() && resource.data.landlordId == request.auth.uid)
+        ||
+        (isTenant() && resource.data.tenantId == request.auth.uid);
+      allow create, update, delete: if false;
+
+      match /events/{eventId} {
+        allow read: if
+          (isLandlord()
+            && get(
+              /databases/$(database)/documents/securityDepositAttempts/$(attemptId)
+            ).data.landlordId == request.auth.uid)
+          ||
+          (isTenant()
+            && get(
+              /databases/$(database)/documents/securityDepositAttempts/$(attemptId)
+            ).data.tenantId == request.auth.uid);
+        allow create, update, delete: if false;
+      }
+    }
+
+    match /securityDepositUtrClaims/{claimId} {
+      allow read, write: if false;
+    }
+
     // ───────────────────────── RENT CHARGES ─────────────────────────
 
     match /rentCharges/{rentChargeId} {
-
-      // A landlord may create only a valid draft belonging to one of
-      // their own leases. The deterministic ID prevents duplicate
-      // lease+month bills.
-      allow create: if isLandlord()
-                    && request.resource.data.landlordId
-                       == request.auth.uid
-                    && request.resource.data.status == 'draft'
-                    && request.resource.data.lateFineTotal == 0
-                    && request.resource.data.adjustmentTotal == 0
-                    && rentChargeId ==
-                       request.resource.data.leaseId + '_' +
-                       request.resource.data.billingMonth
-
-                    && get(
-                      /databases/$(database)/documents/leases/$(request.resource.data.leaseId)
-                    ).data.landlordId == request.auth.uid
-
-                    && request.resource.data.tenantId ==
-                       get(
-                         /databases/$(database)/documents/leases/$(request.resource.data.leaseId)
-                       ).data.tenantId
-
-                    && request.resource.data.propertyId ==
-                       get(
-                         /databases/$(database)/documents/leases/$(request.resource.data.leaseId)
-                       ).data.propertyId
-
-                    && request.resource.data.unitId ==
-                       get(
-                         /databases/$(database)/documents/leases/$(request.resource.data.leaseId)
-                       ).data.unitId;
-
+      // Draft writes are trusted-callable-only. Existing charges remain
+      // readable only by the owning landlord or tenant.
       allow read: if
         (isLandlord()
           && resource.data.landlordId == request.auth.uid)
@@ -252,19 +394,7 @@ service cloud.firestore {
         (isTenant()
           && resource.data.tenantId == request.auth.uid);
 
-      // Direct client edits are restricted to draft editing only.
-      // Finalization, fines, adjustments, payment state and rollups
-      // are Cloud-Function-only.
-      allow update: if isLandlord()
-                    && resource.data.landlordId == request.auth.uid
-                    && resource.data.status == 'draft'
-                    && request.resource.data.status == 'draft'
-                    && onlyChangedFields([
-                      'lineItems',
-                      'subtotal',
-                      'updatedAt'
-                    ]);
-
+      allow create, update: if false;
       allow delete: if false;
 
       // ───────────────────── FINE APPLICATIONS ─────────────────────
@@ -331,31 +461,33 @@ service cloud.firestore {
     }
 
     // ───────────────────────── EXPENSES ─────────────────────────
-    // Hard deletion is disabled. Archive through status: 'archived'.
+    // All expense writes and audit-event creation are trusted-callable-only.
+
+    function isCallersExpense(expense) {
+      return isLandlord()
+             && expense.landlordId == request.auth.uid
+             && expense.propertyId is string
+             && expense.propertyId.size() > 0
+             && get(
+               /databases/$(database)/documents/properties/$(expense.propertyId)
+             ).data.landlordId == request.auth.uid;
+    }
+
+    function isCallersExpenseAudit(expenseId) {
+      let expense = get(
+        /databases/$(database)/documents/expenses/$(expenseId)
+      ).data;
+      return expense != null && isCallersExpense(expense);
+    }
 
     match /expenses/{expenseId} {
-      allow create: if isLandlord()
-                    && request.resource.data.landlordId
-                       == request.auth.uid
-                    && get(
-                      /databases/$(database)/documents/properties/$(request.resource.data.propertyId)
-                    ).data.landlordId == request.auth.uid;
+      allow read: if isCallersExpense(resource.data);
+      allow create, update, delete: if false;
 
-      allow read: if isLandlord()
-                  && resource.data.landlordId == request.auth.uid;
-
-      allow update: if isLandlord()
-                    && resource.data.landlordId == request.auth.uid
-                    && onlyChangedFields([
-                      'category',
-                      'description',
-                      'amount',
-                      'date',
-                      'status',
-                      'updatedAt'
-                    ]);
-
-      allow delete: if false;
+      match /auditEvents/{eventId} {
+        allow read: if isCallersExpenseAudit(expenseId);
+        allow create, update, delete: if false;
+      }
     }
 
     // ───────────────────────── NOTIFICATIONS ─────────────────────────

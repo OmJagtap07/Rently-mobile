@@ -262,15 +262,53 @@ Payment proofs must be image resources only (JPEG/JPG, PNG, WebP), limited in si
 
 Rently must permanently retain tenant payment history.
 
+The payment submission date is when the tenant submits the UTR and proof.
+Submission is not confirmation or rent collection: the payment remains
+`pending_verification` until the owning landlord accepts it. Only a verified
+payment counts as rent collected. The collection date attributed to that
+verified payment is its submission date (`submittedAt`), while `reviewedAt`
+records when the landlord made the verification decision. Rejected payments
+never count as collected. A replacement attempt is a distinct payment record
+with its own submission date.
+
 The history should show:
 - billing month
 - amount
 - payment method
 - payment status
 - submission date
-- verification date
+- verification date (`reviewedAt`, when reviewed)
 - relevant transaction/reference ID
 - proof where applicable
+
+For all property financial reports, Rently uses the centrally defined IANA
+timezone `Asia/Kolkata` (India Standard Time, UTC+05:30). This application and
+backend reporting policy is not stored per property. Do not use device-local
+or server-local time.
+
+Count each finalized rent charge once, grouped by `rentCharges.billingMonth`,
+using its current effective `total` across later lifecycle statuses. Its total
+already includes fines and adjustments; exclude drafts and do not add
+adjustments again. Use `submittedAt` to group verified and pending payments
+into the `Asia/Kolkata` calendar month. Only verified payments count as
+collected. Pending verification is reported separately with both count and
+nominal amount and never counts as collected or reduces outstanding. Rejected
+payments never count as collected. A November submission verified in December
+remains attributed to November; `reviewedAt` is the landlord's decision time
+and does not determine collection month. Each replacement attempt is a
+separate payment record.
+
+For payment report queries, convert the start of the requested IST month and
+the start of the next IST month to UTC instants and query `submittedAt` over
+the half-open interval `[start, end)`. Do not group collections by UTC
+calendar month.
+
+Outstanding is current bill `total` less linked verified payments' `totalPaid`,
+floored at zero and grouped by `billingMonth`; pending and rejected attempts do
+not reduce it. A bill is overdue when outstanding is positive and `dueDate` is
+earlier than the current UTC date. Do not rely solely on stored bill status.
+Reports are on-demand and cursor-paginated; report snapshots and net property
+cash flow are out of scope.
 
 ## 15. Past Tenant Archive
 
@@ -323,6 +361,21 @@ Finalized bills are historical financial records.
 Changing a future rent amount must not rewrite previous finalized bills.
 
 Corrections to financial records should use explicit adjustment/correction mechanisms rather than silent overwrites.
+
+Expense creation, correction, archive, and unarchive use trusted backend
+operations; clients cannot write expense or audit-event documents directly.
+Each newly created expense receives an immutable version-0 creation event
+with its complete `after` snapshot and no `before` snapshot. Each correction,
+archive, and unarchive records an immutable event with complete before/after
+snapshots, actor, server timestamp, sequential version, and idempotency key.
+For new expenses, `after.date` in the creation event anchors the original
+reporting period. For pre-deployment expenses, `before.date` in the first
+actual correction event is the anchor; until then, the current date is the
+migration baseline. No historical events are fabricated. Later date
+corrections and archive/unarchive events do not change the anchor; monthly
+reports group the expense in the month containing the anchor date. Archived
+expenses remain in historical reports, and reports count each current
+effective expense exactly once rather than counting audit events.
 
 ## 19. Core Success Criteria
 

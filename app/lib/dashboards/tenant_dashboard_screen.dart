@@ -5,6 +5,10 @@ import 'package:cloud_functions/cloud_functions.dart';
 
 import '../auth/auth_service.dart';
 import '../services/property_service.dart';
+import 'tenant/tenant_payment_history_screen.dart';
+import 'tenant/tenant_billing_screen.dart';
+import 'tenant/tenant_security_deposit_screen.dart';
+import '../widgets/property_upi_payment_info_card.dart';
 
 class PendingJoinRequestAvailabilityMessage extends StatelessWidget {
   final Stream<bool> availabilityStream;
@@ -434,6 +438,25 @@ class _TenantDashboardScreenState extends State<TenantDashboardScreen> {
                               ),
                             ],
                           ),
+                          const SizedBox(height: 12),
+                          PropertyUpiPaymentInfoCard(
+                            upiId: propData?['upiId'] as String?,
+                            qrImageUrl: propData?['upiQrImageUrl'] as String?,
+                            displayName: propData?['upiDisplayName'] as String?,
+                          ),
+                          const SizedBox(height: 8),
+                          OutlinedButton.icon(
+                            key: const Key('open-security-deposit'),
+                            onPressed: () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => TenantSecurityDepositScreen(
+                                  leaseId: activeLeaseId,
+                                ),
+                              ),
+                            ),
+                            icon: const Icon(Icons.lock_outline),
+                            label: const Text('Security deposit'),
+                          ),
                           const SizedBox(height: 6),
                           Row(
                             children: [
@@ -712,6 +735,22 @@ class _TenantDashboardScreenState extends State<TenantDashboardScreen> {
       appBar: AppBar(
         title: const Text('Tenant Dashboard'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.receipt_long_outlined),
+            tooltip: 'Rent Bills',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => TenantBillingScreen()),
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.history),
+            tooltip: 'Payment History',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => TenantPaymentHistoryScreen(),
+              ),
+            ),
+          ),
           IconButton(
             icon: const Icon(Icons.logout),
             tooltip: 'Sign Out',

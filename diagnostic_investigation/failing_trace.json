@@ -1,0 +1,261 @@
+{
+  "correlationId": "run_failing_stuck",
+  "eventCount": 23,
+  "events": [
+    {
+      "timestamp": "2026-11-16T16:32:54.586851Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "run_started",
+      "elapsedMs": 0,
+      "details": {
+        "correlationId": "run_failing_stuck"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:54.589741Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "auth_state_received",
+      "elapsedMs": 3,
+      "authenticatedUid": "test_landlord_inv_001",
+      "details": {
+        "hasUser": true
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:54.592581Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "profile_lookup_started",
+      "elapsedMs": 6,
+      "authenticatedUid": "test_landlord_inv_001",
+      "details": {}
+    },
+    {
+      "timestamp": "2026-11-16T16:32:54.595155Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "profile_lookup_completed",
+      "elapsedMs": 9,
+      "authenticatedUid": "test_landlord_inv_001",
+      "details": {
+        "exists": true,
+        "role": "landlord"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:54.600094Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "dashboard_creation_requested",
+      "elapsedMs": 14,
+      "authenticatedUid": "test_landlord_inv_001",
+      "dashboardUid": "test_landlord_inv_001",
+      "details": {
+        "role": "landlord"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:54.604594Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "auth_gate_branch",
+      "elapsedMs": 18,
+      "authenticatedUid": "test_landlord_inv_001",
+      "dashboardUid": "test_landlord_inv_001",
+      "details": {
+        "branch": "landlord_dashboard"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:54.636077Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "repository_watch_overview_called",
+      "elapsedMs": 50,
+      "dashboardUid": "test_landlord_inv_001",
+      "details": {}
+    },
+    {
+      "timestamp": "2026-11-16T16:32:54.638922Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "overview_stream_controller_listen",
+      "elapsedMs": 52,
+      "dashboardUid": "test_landlord_inv_001",
+      "details": {}
+    },
+    {
+      "timestamp": "2026-11-16T16:32:54.642039Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "subscription_requested",
+      "elapsedMs": 56,
+      "dashboardUid": "test_landlord_inv_001",
+      "details": {
+        "queryName": "properties"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:54.644330Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "listener_attached",
+      "elapsedMs": 58,
+      "dashboardUid": "test_landlord_inv_001",
+      "details": {
+        "queryName": "properties"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:54.647716Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "subscription_requested",
+      "elapsedMs": 61,
+      "dashboardUid": "test_landlord_inv_001",
+      "details": {
+        "queryName": "units"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:54.650105Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "listener_attached",
+      "elapsedMs": 64,
+      "dashboardUid": "test_landlord_inv_001",
+      "details": {
+        "queryName": "units"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:54.654390Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "subscription_requested",
+      "elapsedMs": 68,
+      "dashboardUid": "test_landlord_inv_001",
+      "details": {
+        "queryName": "pendingPayments"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:54.657419Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "listener_attached",
+      "elapsedMs": 71,
+      "dashboardUid": "test_landlord_inv_001",
+      "details": {
+        "queryName": "pendingPayments"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:54.660139Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "subscription_requested",
+      "elapsedMs": 74,
+      "dashboardUid": "test_landlord_inv_001",
+      "details": {
+        "queryName": "recentPayments"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:54.663199Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "listener_attached",
+      "elapsedMs": 77,
+      "dashboardUid": "test_landlord_inv_001",
+      "details": {
+        "queryName": "recentPayments"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:54.687408Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "first_snapshot_received",
+      "elapsedMs": 101,
+      "dashboardUid": "test_landlord_inv_001",
+      "details": {
+        "queryName": "properties",
+        "docCount": 1,
+        "isFromCache": false,
+        "hasPendingWrites": false,
+        "elapsedSinceAttachMs": 15
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:54.691699Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "publish_if_ready_evaluated",
+      "elapsedMs": 105,
+      "dashboardUid": "test_landlord_inv_001",
+      "details": {
+        "isClosed": false,
+        "propertiesReady": true,
+        "unitsReady": false,
+        "pendingPaymentsReady": false,
+        "recentPaymentsReady": false,
+        "allReady": false
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:54.696723Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "first_snapshot_received",
+      "elapsedMs": 110,
+      "dashboardUid": "test_landlord_inv_001",
+      "details": {
+        "queryName": "units",
+        "docCount": 1,
+        "isFromCache": false,
+        "hasPendingWrites": false,
+        "elapsedSinceAttachMs": 22
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:54.698609Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "publish_if_ready_evaluated",
+      "elapsedMs": 112,
+      "dashboardUid": "test_landlord_inv_001",
+      "details": {
+        "isClosed": false,
+        "propertiesReady": true,
+        "unitsReady": true,
+        "pendingPaymentsReady": false,
+        "recentPaymentsReady": false,
+        "allReady": false
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:54.703336Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "first_snapshot_received",
+      "elapsedMs": 117,
+      "dashboardUid": "test_landlord_inv_001",
+      "details": {
+        "queryName": "pendingPayments",
+        "docCount": 0,
+        "isFromCache": false,
+        "hasPendingWrites": false,
+        "elapsedSinceAttachMs": 31
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:54.705348Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "publish_if_ready_evaluated",
+      "elapsedMs": 119,
+      "dashboardUid": "test_landlord_inv_001",
+      "details": {
+        "isClosed": false,
+        "propertiesReady": true,
+        "unitsReady": true,
+        "pendingPaymentsReady": true,
+        "recentPaymentsReady": false,
+        "allReady": false
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:54.713393Z",
+      "correlationId": "run_failing_stuck",
+      "eventName": "dashboard_load_timeout_stuck",
+      "elapsedMs": 127,
+      "dashboardUid": "test_landlord_inv_001",
+      "details": {
+        "elapsedThresholdMs": 2000,
+        "state": "STUCK_ON_LOADING_PORTFOLIO",
+        "missingSnapshot": "recentPayments"
+      }
+    }
+  ]
+}
