@@ -850,6 +850,237 @@ describe("createJoinRequest emulator integration", () => {
   });
 });
 
+describe(
+  "getPendingRequestAvailability emulator integration",
+  () => {
+    it(
+      "reports when a pending request has vacant units",
+      async () => {
+        await addJoinRequest(
+          fixture.tenant.uid,
+          fixture.propertyId,
+          fixture.landlord.uid,
+          "Phase 3 Property"
+        );
+
+        const response = await callFunction(
+          "getPendingRequestAvailability",
+          fixture.tenant,
+          {propertyId: fixture.propertyId}
+        );
+
+        expect(response.error).toBeUndefined();
+        expect(response.result?.hasVacantUnits).toBe(true);
+      }
+    );
+
+    it(
+      "reports when every unit for a pending request is occupied",
+      async () => {
+        await addJoinRequest(
+          fixture.tenant.uid,
+          fixture.propertyId,
+          fixture.landlord.uid,
+          "Phase 3 Property"
+        );
+        await firestore().collection("units")
+          .doc(fixture.vacantUnitId).update({
+            status: "occupied",
+          });
+
+        const response = await callFunction(
+          "getPendingRequestAvailability",
+          fixture.tenant,
+          {propertyId: fixture.propertyId}
+        );
+
+        expect(response.error).toBeUndefined();
+        expect(response.result?.hasVacantUnits).toBe(false);
+      }
+    );
+
+    it(
+      "does not disclose availability without a pending request",
+      async () => {
+        const response = await callFunction(
+          "getPendingRequestAvailability",
+          fixture.tenant,
+          {propertyId: fixture.propertyId}
+        );
+
+        expect(response.error?.status).toBe("FAILED_PRECONDITION");
+      }
+    );
+
+    it("rejects a landlord caller", async () => {
+      const response = await callFunction(
+        "getPendingRequestAvailability",
+        fixture.landlord,
+        {propertyId: fixture.propertyId}
+      );
+
+      expect(response.error?.status).toBe("PERMISSION_DENIED");
+    });
+  }
+);
+
+describe("endLease emulator integration", () => {
+  it(
+    "preserves the lease and atomically releases tenant and unit",
+    async () => {
+      const leaseId = await seedActiveLease();
+      const endDate = "2026-02-01";
+      const endReason = "Tenant moved out";
+
+      const response = await callFunction(
+        "endLease",
+        fixture.landlord,
+        {leaseId, endDate, endReason}
+      );
+
+      expect(response.error).toBeUndefined();
+      expect(response.result).toMatchObject({
+        success: true,
+        leaseId,
+        status: "ended",
+      });
+
+      const [lease, unit, tenant] = await Promise.all([
+        firestore().collection("leases").doc(leaseId).get(),
+        firestore().collection("units").doc(fixture.vacantUnitId).get(),
+        firestore().collection("users").doc(fixture.tenant.uid).get(),
+      ]);
+
+      expect(lease.exists).toBe(true);
+      expect(lease.data()).toMatchObject({
+        status: "ended",
+        endDate,
+        endReason,
+        endedBy: fixture.landlord.uid,
+      });
+      expect(unit.data()).toMatchObject({
+        status: "vacant",
+        currentLeaseId: null,
+      });
+      expect(tenant.data()?.activeLeaseId).toBeNull();
+    }
+  );
+
+  it(
+    "rejects a tenant without changing lease, unit, or tenant",
+    async () => {
+      const leaseId = await seedActiveLease();
+      const refs = [
+        firestore().collection("leases").doc(leaseId),
+        firestore().collection("units").doc(fixture.vacantUnitId),
+        firestore().collection("users").doc(fixture.tenant.uid),
+      ];
+      const before = await Promise.all(refs.map((ref) => ref.get()));
+
+      const response = await callFunction(
+        "endLease",
+        fixture.tenant,
+        {leaseId, endDate: "2026-02-01", endReason: "Unauthorized"}
+      );
+
+      expect(response.error?.status).toBe("PERMISSION_DENIED");
+      const after = await Promise.all(refs.map((ref) => ref.get()));
+      after.forEach((snapshot, index) => {
+        expect(snapshot.data()).toEqual(before[index].data());
+      });
+    }
+  );
+
+  it(
+    "rejects an unauthenticated caller without changing lease, unit, or tenant",
+    async () => {
+      const leaseId = await seedActiveLease();
+      const refs = [
+        firestore().collection("leases").doc(leaseId),
+        firestore().collection("units").doc(fixture.vacantUnitId),
+        firestore().collection("users").doc(fixture.tenant.uid),
+      ];
+      const before = await Promise.all(refs.map((ref) => ref.get()));
+
+      const response = await callUnauthenticatedFunction(
+        "endLease",
+        {leaseId, endDate: "2026-02-01", endReason: "Unauthenticated"}
+      );
+
+      expect(response.error?.status).toBe("UNAUTHENTICATED");
+      const after = await Promise.all(refs.map((ref) => ref.get()));
+      after.forEach((snapshot, index) => {
+        expect(snapshot.data()).toEqual(before[index].data());
+      });
+    }
+  );
+
+  it(
+    "keeps the ended lease while the tenant receives a distinct new lease",
+    async () => {
+      const endedLeaseId = await seedActiveLease();
+      const endDate = "2026-02-01";
+      const endReason = "Tenant moved out";
+
+      const termination = await callFunction(
+        "endLease",
+        fixture.landlord,
+        {leaseId: endedLeaseId, endDate, endReason}
+      );
+      expect(termination.error).toBeUndefined();
+      const endedLeaseBeforeRelet = await firestore()
+        .collection("leases")
+        .doc(endedLeaseId)
+        .get();
+      const endedLeaseData = endedLeaseBeforeRelet.data();
+
+      const requestId = await addJoinRequest(
+        fixture.tenant.uid,
+        fixture.propertyId,
+        fixture.landlord.uid,
+        "Phase 3 Property"
+      );
+      const acceptance = await callFunction(
+        "acceptJoinRequest",
+        fixture.landlord,
+        {joinRequestId: requestId, unitId: fixture.vacantUnitId}
+      );
+
+      expect(acceptance.error).toBeUndefined();
+      const newLeaseId = acceptance.result?.leaseId as string;
+      expect(newLeaseId).toBeTruthy();
+      expect(newLeaseId).not.toBe(endedLeaseId);
+
+      const [endedLeaseAfterRelet, newLease, tenantLeases] = await Promise.all([
+        firestore().collection("leases").doc(endedLeaseId).get(),
+        firestore().collection("leases").doc(newLeaseId).get(),
+        firestore().collection("leases")
+          .where("tenantId", "==", fixture.tenant.uid)
+          .get(),
+      ]);
+
+      expect(endedLeaseAfterRelet.exists).toBe(true);
+      expect(endedLeaseAfterRelet.data()).toEqual(endedLeaseData);
+      expect(endedLeaseAfterRelet.data()).toMatchObject({
+        status: "ended",
+        endDate,
+        endReason,
+        endedBy: fixture.landlord.uid,
+      });
+      expect(newLease.exists).toBe(true);
+      expect(newLease.data()).toMatchObject({
+        tenantId: fixture.tenant.uid,
+        status: "active",
+        unitId: fixture.vacantUnitId,
+      });
+      expect(tenantLeases.docs.map((doc) => doc.id)).toEqual(
+        expect.arrayContaining([endedLeaseId, newLeaseId])
+      );
+      expect(tenantLeases.size).toBe(2);
+    }
+  );
+});
+
 describe("acceptJoinRequest emulator integration", () => {
   it(
     "prepares deposit proof uploads against the Functions emulator route",
@@ -1122,6 +1353,14 @@ describe("acceptJoinRequest emulator integration", () => {
         .get();
       expect(thirdRequest.data()?.status).toBe("pending");
 
+      const noAvailability = await callFunction(
+        "getPendingRequestAvailability",
+        thirdTenant,
+        {propertyId: fixture.propertyId}
+      );
+      expect(noAvailability.error).toBeUndefined();
+      expect(noAvailability.result?.hasVacantUnits).toBe(false);
+
       const releasedLease = await callFunction(
         "endLease",
         fixture.landlord,
@@ -1131,6 +1370,14 @@ describe("acceptJoinRequest emulator integration", () => {
         }
       );
       expect(releasedLease.error).toBeUndefined();
+
+      const availabilityAfterMoveOut = await callFunction(
+        "getPendingRequestAvailability",
+        thirdTenant,
+        {propertyId: fixture.propertyId}
+      );
+      expect(availabilityAfterMoveOut.error).toBeUndefined();
+      expect(availabilityAfterMoveOut.result?.hasVacantUnits).toBe(true);
 
       const finalAcceptance = await callFunction(
         "acceptJoinRequest",
@@ -1157,6 +1404,21 @@ describe("acceptJoinRequest emulator integration", () => {
       expect(assignedUnit.data()?.currentLeaseId).toBe(
         finalAcceptance.result?.leaseId
       );
+      const thirdTenantProfile = await firestore()
+        .collection("users")
+        .doc(thirdTenant.uid)
+        .get();
+      expect(thirdTenantProfile.data()?.activeLeaseId).toBe(
+        finalAcceptance.result?.leaseId
+      );
+
+      const availabilityAfterAcceptance = await callFunction(
+        "getPendingRequestAvailability",
+        thirdTenant,
+        {propertyId: fixture.propertyId}
+      );
+      expect(availabilityAfterAcceptance.error?.status)
+        .toBe("FAILED_PRECONDITION");
     }
   );
 });
