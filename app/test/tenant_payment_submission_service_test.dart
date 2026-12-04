@@ -1,10 +1,22 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:app/dashboards/tenant/tenant_billing_screen.dart';
+import 'package:app/services/tenant_billing_repository.dart';
+import 'package:app/services/monthly_billing_repository.dart';
 import 'package:app/services/tenant_payment_submission_service.dart';
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_auth_platform_interface/firebase_auth_platform_interface.dart'
+    as auth_platform;
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_core_platform_interface/firebase_core_platform_interface.dart'
+    as core_platform;
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+
+late _TestFirebaseAuthPlatform _authPlatform;
 
 class CapturingHttpClient extends http.BaseClient {
   CapturingHttpClient({
@@ -46,6 +58,158 @@ class MemoryPaymentAttemptStorage implements TenantPaymentAttemptStorage {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUpAll(() async {
+    Firebase.delegatePackingProperty = _TestFirebasePlatform();
+    await Firebase.initializeApp(
+      options: const FirebaseOptions(
+        apiKey: 'test-api-key',
+        appId: '1:123456789:web:test',
+        messagingSenderId: '123456789',
+        projectId: 'rently-tenant-payment-test',
+      ),
+    );
+    _authPlatform = _TestFirebaseAuthPlatform(appInstance: Firebase.app());
+    auth_platform.FirebaseAuthPlatform.instance = _authPlatform;
+  });
+
+  setUp(() {
+    _authPlatform.currentUser = null;
+  });
+
+  test('default service UID matches the Firebase Auth state stream', () async {
+    _authPlatform.currentUser = _testUser('authenticated-tenant');
+    final service = FirebaseTenantPaymentSubmissionService();
+
+    expect(service.authenticatedTenantId, 'authenticated-tenant');
+    expect(
+      await service.authenticatedUserChanges.first,
+      'authenticated-tenant',
+    );
+  });
+
+  test('uses the injected FirebaseAuth instance when provided', () {
+    _authPlatform.currentUser = _testUser('injected-auth-tenant');
+    final service = FirebaseTenantPaymentSubmissionService(
+      auth: FirebaseAuth.instance,
+    );
+
+    expect(service.authenticatedTenantId, 'injected-auth-tenant');
+  });
+
+  test('uses an injected UID provider before Firebase Auth', () {
+    _authPlatform.currentUser = _testUser('firebase-tenant');
+    final service = FirebaseTenantPaymentSubmissionService(
+      uidProvider: () => 'injected-tenant',
+    );
+
+    expect(service.authenticatedTenantId, 'injected-tenant');
+  });
+
+  test('emits a null auth UID and blocks operations when signed out', () async {
+    final service = FirebaseTenantPaymentSubmissionService();
+    var callableInvoked = false;
+
+    expect(await service.authenticatedUserChanges.first, isNull);
+    expect(
+      () => service.authenticatedTenantId,
+      throwsA(isA<PaymentAttemptStorageException>()),
+    );
+    await expectLater(
+      service.submitPayment(
+        expectedTenantId: 'tenant-1',
+        rentChargeId: 'bill-1',
+        uploadIntentId: 'intent-1',
+        transactionRef: 'ABC123',
+        idempotencyKey: 'key-1',
+      ),
+      throwsA(isA<PaymentAttemptStorageException>()),
+    );
+    expect(callableInvoked, isFalse);
+
+    final guardedService = FirebaseTenantPaymentSubmissionService(
+      submitCallable: (_) async {
+        callableInvoked = true;
+        return {
+          'success': true,
+          'paymentId': 'payment-1',
+          'status': 'pending_verification',
+        };
+      },
+    );
+    await expectLater(
+      guardedService.submitPayment(
+        expectedTenantId: 'tenant-1',
+        rentChargeId: 'bill-1',
+        uploadIntentId: 'intent-1',
+        transactionRef: 'ABC123',
+        idempotencyKey: 'key-1',
+      ),
+      throwsA(isA<PaymentAttemptStorageException>()),
+    );
+    expect(callableInvoked, isFalse);
+  });
+
+  testWidgets(
+    'default payment service verifies bill status for the authenticated tenant',
+    (tester) async {
+      _authPlatform.currentUser = _testUser('authenticated-tenant');
+      final bill = TenantRentBill(
+        id: 'bill-1',
+        billingMonth: '2026-11',
+        lineItems: const [
+          BillingLineItem(type: 'rent', label: 'Rent', amount: 10000),
+        ],
+        subtotal: 10000,
+        lateFineTotal: 0,
+        adjustmentTotal: 0,
+        total: 10000,
+        dueDate: '2026-11-10',
+        status: 'finalized',
+      );
+      String? fetchedAsTenant;
+      final repository = FirestoreTenantBillingRepository(
+        watchDocuments: (_) => Stream.value(const []),
+        getDocument: (tenantId, billId) async {
+          fetchedAsTenant = tenantId;
+          expect(billId, 'bill-1');
+          return {
+            'tenantId': tenantId,
+            'leaseId': 'lease-1',
+            'billingMonth': '2026-11',
+            'lineItems': [
+              {'type': 'rent', 'label': 'Rent', 'amount': 10000},
+            ],
+            'subtotal': 10000,
+            'lateFineTotal': 0,
+            'adjustmentTotal': 0,
+            'total': 10000,
+            'dueDate': '2026-11-10',
+            'status': 'due',
+          };
+        },
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: TenantBillDetailsScreen(
+            bill: bill,
+            billingRepository: repository,
+            paymentService: FirebaseTenantPaymentSubmissionService(
+              attemptStorage: MemoryPaymentAttemptStorage(),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(fetchedAsTenant, 'authenticated-tenant');
+      expect(find.text('Due'), findsOneWidget);
+      expect(find.text('Sign in again to verify this bill.'), findsNothing);
+    },
+  );
+
   test('validates trimmed UTRs at the 6 and 30 character boundaries', () {
     expect(validateUtrReference('  abc123  '), isNull);
     expect(validateUtrReference('A' * 30), isNull);
@@ -326,4 +490,90 @@ void main() {
       );
     }
   });
+}
+
+auth_platform.UserPlatform _testUser(String uid) => _TestUserPlatform(
+  _authPlatform,
+  auth_platform.InternalUserDetails(
+    userInfo: auth_platform.InternalUserInfo(
+      uid: uid,
+      isAnonymous: false,
+      isEmailVerified: true,
+    ),
+    providerData: const [],
+  ),
+);
+
+class _TestFirebasePlatform extends core_platform.FirebasePlatform {
+  core_platform.FirebaseAppPlatform? _app;
+
+  @override
+  List<core_platform.FirebaseAppPlatform> get apps =>
+      _app == null ? const [] : [_app!];
+
+  @override
+  core_platform.FirebaseAppPlatform app([
+    String name = core_platform.defaultFirebaseAppName,
+  ]) {
+    final app = _app;
+    if (app == null || app.name != name) {
+      throw StateError('Firebase app $name has not been initialized.');
+    }
+    return app;
+  }
+
+  @override
+  Future<core_platform.FirebaseAppPlatform> initializeApp({
+    String? name,
+    FirebaseOptions? options,
+  }) async {
+    if (options == null) throw ArgumentError.notNull('options');
+    return _app = core_platform.FirebaseAppPlatform(
+      name ?? core_platform.defaultFirebaseAppName,
+      options,
+    );
+  }
+}
+
+class _TestFirebaseAuthPlatform extends auth_platform.FirebaseAuthPlatform {
+  _TestFirebaseAuthPlatform({required super.appInstance});
+
+  auth_platform.UserPlatform? _user;
+
+  @override
+  auth_platform.FirebaseAuthPlatform delegateFor({required FirebaseApp app}) =>
+      this;
+
+  @override
+  auth_platform.FirebaseAuthPlatform setInitialValues({
+    auth_platform.InternalUserDetails? currentUser,
+    String? languageCode,
+  }) {
+    if (currentUser != null) {
+      _user = _TestUserPlatform(this, currentUser);
+    }
+    return this;
+  }
+
+  @override
+  auth_platform.UserPlatform? get currentUser => _user;
+
+  @override
+  set currentUser(auth_platform.UserPlatform? user) => _user = user;
+
+  @override
+  Stream<auth_platform.UserPlatform?> authStateChanges() async* {
+    yield currentUser;
+  }
+}
+
+class _TestUserPlatform extends auth_platform.UserPlatform {
+  _TestUserPlatform(
+    auth_platform.FirebaseAuthPlatform auth,
+    auth_platform.InternalUserDetails details,
+  ) : super(auth, _TestMultiFactorPlatform(auth), details);
+}
+
+class _TestMultiFactorPlatform extends auth_platform.MultiFactorPlatform {
+  _TestMultiFactorPlatform(super.auth);
 }

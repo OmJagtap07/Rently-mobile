@@ -44,6 +44,13 @@ export interface ReportPayment {
   reviewedAt?: Date;
 }
 
+export interface ReportSecurityDepositAttempt {
+  id: string;
+  status: string;
+  amountPaise: number;
+  submittedAt: Date;
+}
+
 export interface ReportExpenseAuditEvent {
   id: string;
   eventType: string;
@@ -84,6 +91,11 @@ export interface MonthlyTotal {
 }
 
 export interface PaymentMonthlyTotals {
+  verified: MonthlyTotal;
+  pending: MonthlyTotal;
+}
+
+export interface SecurityDepositMonthlyTotals {
   verified: MonthlyTotal;
   pending: MonthlyTotal;
 }
@@ -454,6 +466,7 @@ export function calculatePaymentTotals(
     if (!paymentStatuses.has(payment.status)) {
       invalid(`Payment ${payment.id} has an unknown status.`);
     }
+
     assertSafeAmount(payment.amountDue, `Payment ${payment.id} amountDue`);
     assertSafeAmount(payment.totalPaid, `Payment ${payment.id} totalPaid`);
     if (payment.totalPaid !== payment.amountDue) {
@@ -486,6 +499,53 @@ export function calculatePaymentTotals(
       }
     }
     totals[month] = current;
+  }
+  return totals;
+}
+
+/**
+ * Totals deposit attempts separately from rent collections and income.
+ * The report period is determined by the server-generated submission time.
+ * @param {readonly ReportSecurityDepositAttempt[]} attempts Deposit attempts
+ * @return {SecurityDepositMonthlyTotals} Verified and pending deposit totals
+ */
+export function calculateSecurityDepositTotals(
+  attempts: readonly ReportSecurityDepositAttempt[]
+): SecurityDepositMonthlyTotals {
+  const totals: SecurityDepositMonthlyTotals = {
+    verified: {amountPaise: 0, count: 0},
+    pending: {amountPaise: 0, count: 0},
+  };
+  for (const attempt of uniqueById(attempts, "Security deposit attempt")) {
+    if (
+      !(attempt.submittedAt instanceof Date) ||
+      !Number.isFinite(attempt.submittedAt.getTime())
+    ) {
+      invalid(`Security deposit attempt ${attempt.id} has an invalid timestamp.`);
+    }
+    assertSafeAmount(
+      attempt.amountPaise,
+      `Security deposit attempt ${attempt.id} amount`
+    );
+    if (
+      attempt.status !== "verified" &&
+      attempt.status !== "pending_verification"
+    ) {
+      if (attempt.status !== "rejected") {
+        invalid(`Security deposit attempt ${attempt.id} has an invalid status.`);
+      }
+      continue;
+    }
+    const total = attempt.status === "verified" ?
+      totals.verified :
+      totals.pending;
+    const nextAmount = total.amountPaise + attempt.amountPaise;
+    const nextCount = total.count + 1;
+    if (!Number.isSafeInteger(nextAmount) || !Number.isSafeInteger(nextCount)) {
+      invalid("Security-deposit report totals exceed safe integer bounds.");
+    }
+    total.amountPaise = nextAmount;
+    total.count = nextCount;
   }
   return totals;
 }

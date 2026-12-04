@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+import '../models/property_address.dart';
 import 'monthly_billing_repository.dart';
 import 'property_payment_details.dart';
 
@@ -26,7 +27,7 @@ class PropertyService implements MonthlyBillingRepository {
   /// Create a new property under the landlord.
   Future<String> createProperty({
     required String name,
-    required String address,
+    required PropertyAddress propertyAddress,
     required String upiId,
     required String upiQrImageUrl,
     required String upiDisplayName,
@@ -34,6 +35,20 @@ class PropertyService implements MonthlyBillingRepository {
   }) async {
     final uid = currentUid;
     if (uid == null) throw Exception('User not authenticated');
+    final addressErrors = propertyAddressErrors(propertyAddress);
+    final nameError = validatePropertyName(name);
+    final mapsLinkError = validateGoogleMapsLink(googleMapsLink);
+    if (nameError != null ||
+        addressErrors.isNotEmpty ||
+        mapsLinkError != null) {
+      throw ArgumentError(
+        [
+          nameError,
+          ...addressErrors,
+          mapsLinkError,
+        ].whereType<String>().join(' '),
+      );
+    }
     validatePropertyUpiDetails(
       upiId: upiId,
       upiQrImageUrl: upiQrImageUrl,
@@ -47,7 +62,8 @@ class PropertyService implements MonthlyBillingRepository {
     await docRef.set({
       'landlordId': uid,
       'name': name.trim(),
-      'address': address.trim(),
+      'address': propertyAddress.formatted,
+      ...propertyAddress.toMap(),
       'googleMapsLink': googleMapsLink?.trim().isEmpty ?? true
           ? null
           : googleMapsLink!.trim(),
@@ -67,20 +83,24 @@ class PropertyService implements MonthlyBillingRepository {
   Future<void> updatePropertyUpiDetails({
     required String propertyId,
     required String upiId,
-    required String upiQrImageUrl,
+    required String? upiQrImageUrl,
     required String upiDisplayName,
   }) async {
     final uid = currentUid;
     if (uid == null) throw Exception('User not authenticated');
-    validatePropertyUpiDetails(
-      upiId: upiId,
-      upiQrImageUrl: upiQrImageUrl,
-      upiDisplayName: upiDisplayName,
-    );
+    final errors = [
+      validateUpiId(upiId),
+      if (upiQrImageUrl?.trim().isNotEmpty == true)
+        validateUpiQrImageUrl(upiQrImageUrl),
+      validateUpiDisplayName(upiDisplayName),
+    ].whereType<String>().toList(growable: false);
+    if (errors.isNotEmpty) throw ArgumentError(errors.join(' '));
 
     await _firestore.collection('properties').doc(propertyId).update({
       'upiId': upiId.trim(),
-      'upiQrImageUrl': normalizeUpiQrImageUrl(upiQrImageUrl),
+      'upiQrImageUrl': upiQrImageUrl?.trim().isEmpty ?? true
+          ? FieldValue.delete()
+          : normalizeUpiQrImageUrl(upiQrImageUrl!),
       'upiDisplayName': upiDisplayName.trim(),
       'updatedAt': FieldValue.serverTimestamp(),
     });
@@ -156,12 +176,14 @@ class PropertyService implements MonthlyBillingRepository {
   Future<void> acceptJoinRequest({
     required String joinRequestId,
     required String unitId,
+    required int securityDepositRequiredPaise,
     String? joiningDate,
   }) async {
     final callable = _functions.httpsCallable('acceptJoinRequest');
     await callable.call({
       'joinRequestId': joinRequestId,
       'unitId': unitId,
+      'securityDepositRequiredPaise': securityDepositRequiredPaise,
       if (joiningDate != null) 'joiningDate': joiningDate,
     });
   }

@@ -7,6 +7,7 @@ import '../auth/auth_service.dart';
 import '../services/property_service.dart';
 import 'tenant/tenant_payment_history_screen.dart';
 import 'tenant/tenant_billing_screen.dart';
+import 'tenant/tenant_security_deposit_screen.dart';
 import '../widgets/property_upi_payment_info_card.dart';
 
 class PendingJoinRequestAvailabilityMessage extends StatelessWidget {
@@ -316,6 +317,19 @@ class _TenantDashboardScreenState extends State<TenantDashboardScreen> {
                             upiId: propData?['upiId'] as String?,
                             qrImageUrl: propData?['upiQrImageUrl'] as String?,
                             displayName: propData?['upiDisplayName'] as String?,
+                          ),
+                          const SizedBox(height: 8),
+                          OutlinedButton.icon(
+                            key: const Key('open-security-deposit'),
+                            onPressed: () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => TenantSecurityDepositScreen(
+                                  leaseId: activeLeaseId,
+                                ),
+                              ),
+                            ),
+                            icon: const Icon(Icons.lock_outline),
+                            label: const Text('Security deposit'),
                           ),
                           const SizedBox(height: 6),
                           Row(

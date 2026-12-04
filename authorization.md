@@ -1,9 +1,9 @@
 # Rently 2.0 — Authorization Model (Phase 2, Frozen)
 
 **Status:** Frozen for implementation
-**Version:** 1.7 — fixed India reporting timezone policy
-**Date:** 14 November 2026
-**Depends on:** `schema.md` v1.10
+**Version:** 1.9 — structured property address and QR image support
+**Date:** 27 November 2026
+**Depends on:** `schema.md` v1.12
 **Precedes:** `cloud-functions.md`, `firestore.rules`
 
 ---
@@ -39,10 +39,10 @@ A 🟢 update permission never means "any field on this document." Every such ro
 
 | Operation | Landlord | Tenant |
 |---|---|---|
-| Create | 🟢 (own `landlordId`; valid required `upiId`, `upiQrImageUrl`, and `upiDisplayName`) | — |
+| Create | 🟢 own `landlordId`; valid structured address and required UPI details including QR image URL | — |
 | Read (`get`, by ID) | 🟢 own | 🟢 only if a `joinRequests` or `leases` doc already links this tenant to the property (via `get()` cross-check) |
 | Read (`list`/query) | 🟢 `where('landlordId','==', uid)` | — (see discovery note) |
-| Update | 🟢 own, allowed property fields; UPI configuration fields must be updated together and valid | — |
+| Update | 🟢 own, allowed property fields; supplied structured address fields must be complete and valid; UPI ID and recipient remain valid when the QR URL is replaced or removed | — |
 | Read UPI configuration | — | 🟢 through the existing linked-property read; read-only |
 | Update `joinCode` | 🔒 (regenerating a code is a `resolveJoinCode`-adjacent concern; kept simple by disallowing client rewrite for now — reconsider if a "regenerate code" feature is added) | — |
 | Delete | — (never — use `status: 'archived'`) | — |
@@ -223,6 +223,34 @@ clients additional write access.
 
 ---
 
+## 7.1 `securityDeposits`, `securityDepositAttempts`, and deposit events
+
+| Operation | Owning landlord | Lease tenant | Other users |
+|---|---|---|---|
+| Read `securityDeposits/{leaseId}` | 🟢 own property | 🟢 own lease | — |
+| Read `securityDepositAttempts/{attemptId}` | 🟢 own property | 🟢 own lease | — |
+| Read attempt `events` subcollection | 🟢 owning landlord | 🟢 owning tenant | — |
+| Create, update, or delete aggregate, attempt, or event | 🔒 backend callables only | 🔒 backend callables only | — |
+| Read/write `securityDepositUtrClaims` | 🔒 backend only | 🔒 backend only | 🔒 backend only |
+
+`securityDeposits` and attempt documents are readable only where their
+denormalized `landlordId` or `tenantId` matches the authenticated user's
+corresponding role and UID. Collection queries must be scoped by the matching
+owner field; unscoped queries are denied by Firestore Rules. The event rule
+resolves ownership through its parent attempt. UTR claim hashes are
+server-only and are not exposed to either account.
+
+`acceptJoinRequest()` creates the deposit aggregate in the same transaction
+as lease activation, with zero verified amount. `prepareSecurityDepositProofUpload()`
+and `submitSecurityDepositPayment()` are tenant-only and independently verify
+the caller's active lease and ownership. Only `reviewSecurityDepositPayment()`
+can accept or reject an attempt, and it requires the authenticated UID to own
+the linked property and lease. Firestore Rules deny direct client writes to
+the aggregate, attempts, audit events, and uniqueness claims. Deposit
+operations do not write rent charges or ordinary payment documents.
+
+---
+
 ## 8. `expenses`
 
 | Operation | Landlord | Tenant |
@@ -324,6 +352,18 @@ Scheduled:
 - **RESOLVED:** `users` document creation and role assignment are both 🔒, handled atomically by `completeOnboarding()` (§1, cloud-functions.md §2) — this closes the role/custom-claim circularity (need a role to call a function that assigns a role) that existed in v1.0 of this document.
 
 ## 12. Changelog
+
+**v1.9 — structured property address and QR image support:**
+- Require validated structured address fields on new properties while retaining
+  read compatibility for existing property documents.
+- Keep QR image assets in Cloudinary, storing only the secure URL in the
+  existing property field; only owning landlords can replace or remove it.
+
+**v1.8 — security-deposit collection:**
+- Added role-scoped reads for deposit aggregates, attempts, and audit events;
+  all writes and UTR uniqueness claims remain server-only.
+- Added callable ownership boundaries for tenant submission and owning-
+  landlord review, independent of lease activation.
 
 **v1.7** (fixed India reporting timezone policy):
 - Set `Asia/Kolkata` as the centrally defined timezone for all property financial reporting without changing property authorization or schema fields.

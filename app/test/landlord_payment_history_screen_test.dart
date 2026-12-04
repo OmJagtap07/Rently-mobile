@@ -234,7 +234,7 @@ void main() {
     expect(find.text('Tenant One'), findsOneWidget);
     expect(find.text('Maple House • Room 2'), findsOneWidget);
     expect(find.text('Billing month: November 2026'), findsOneWidget);
-    expect(find.text('Amount: ₹1250'), findsOneWidget);
+    expect(find.text('Amount: ₹1,250'), findsOneWidget);
     expect(find.text('Submitted: 2026-10-31 23:55 UTC'), findsOneWidget);
     expect(
       find.text('Landlord decision: 2026-11-01 00:05 UTC'),

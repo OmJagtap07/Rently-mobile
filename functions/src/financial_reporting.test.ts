@@ -3,12 +3,14 @@ import {
   calculateBillBalanceTotals,
   calculateExpenseTotals,
   calculatePaymentTotals,
+  calculateSecurityDepositTotals,
   FinancialReportDataError,
   getIstMonthBounds,
   istMonthForInstant,
   type ReportBill,
   type ReportExpense,
   type ReportPayment,
+  type ReportSecurityDepositAttempt,
 } from "./financial_reporting";
 
 /**
@@ -60,6 +62,18 @@ function expense(overrides: Partial<ReportExpense> = {}): ReportExpense {
   };
 }
 
+function depositAttempt(
+  overrides: Partial<ReportSecurityDepositAttempt> = {}
+): ReportSecurityDepositAttempt {
+  return {
+    id: "deposit-attempt-1",
+    status: "verified",
+    amountPaise: 5_000,
+    submittedAt: new Date("2026-11-15T00:00:00.000Z"),
+    ...overrides,
+  };
+}
+
 describe("IST reporting month boundaries", () => {
   it.each([
     ["2026-03", "2026-02-28T18:30:00.000Z", "2026-03-31T18:30:00.000Z"],
@@ -92,6 +106,34 @@ describe("IST reporting month boundaries", () => {
 });
 
 describe("financial report calculations", () => {
+  it("reports deposit receipts and pending proofs separately from rent", () => {
+    expect(calculateSecurityDepositTotals([
+      depositAttempt({id: "verified-a", amountPaise: 5_000}),
+      depositAttempt({
+        id: "pending-a",
+        status: "pending_verification",
+        amountPaise: 2_500,
+      }),
+      depositAttempt({
+        id: "rejected-a",
+        status: "rejected",
+        amountPaise: 1_000,
+      }),
+    ])).toEqual({
+      verified: {amountPaise: 5_000, count: 1},
+      pending: {amountPaise: 2_500, count: 1},
+    });
+  });
+
+  it.each(["unknown", "paid"])(
+    "rejects unsupported deposit attempt status %s",
+    (status) => {
+      expect(() => calculateSecurityDepositTotals([
+        depositAttempt({status}),
+      ])).toThrow(FinancialReportDataError);
+    }
+  );
+
   it("aggregates positive, zero, and negative expense amounts", () => {
     expect(calculateExpenseTotals([
       expense({id: "expense-positive", amount: 125}),

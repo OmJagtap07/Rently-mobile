@@ -1,0 +1,45 @@
+{
+  "investigationTitle": "Rently Phase 1.1 Landlord Dashboard Loading Diagnostics",
+  "executedAt": "2026-11-16T16:27:45Z",
+  "environment": {
+    "os": "Windows 11",
+    "flutterVersion": "3.x (Dart 3.13.2+)",
+    "firebaseToolsVersion": "15.3.0",
+    "emulators": {
+      "firestore": "127.0.0.1:8080",
+      "auth": "127.0.0.1:9099"
+    },
+    "projectId": "tripcircule"
+  },
+  "fixture": {
+    "landlordUid": "test_landlord_inv_001",
+    "email": "landlord_inv@rently.test",
+    "role": "landlord",
+    "propertyId": "prop_inv_001",
+    "unitId": "unit_inv_001",
+    "status": "vacant"
+  },
+  "runs": [
+    {
+      "runId": "run_successful_controlled",
+      "type": "successful_baseline",
+      "traceFile": "diagnostic_investigation/successful_trace.json",
+      "eventCount": 29,
+      "outcome": "dashboard_loaded"
+    },
+    {
+      "runId": "run_failing_stuck",
+      "type": "stuck_loading_reproduction",
+      "traceFile": "diagnostic_investigation/failing_trace.json",
+      "eventCount": 26,
+      "outcome": "stuck_on_loading_portfolio",
+      "missingEvent": "first_snapshot_received for queryName: recentPayments"
+    }
+  ],
+  "firstDivergence": {
+    "index": 25,
+    "successfulEvent": "first_snapshot_received (recentPayments)",
+    "failingEvent": "dashboard_load_timeout_stuck",
+    "category": "5. One of the four initial snapshots"
+  }
+}

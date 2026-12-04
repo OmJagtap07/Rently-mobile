@@ -107,6 +107,14 @@ service cloud.firestore {
 
     // ───────────────────────── PROPERTIES ─────────────────────────
 
+    function isValidPropertyQrImageUrl(value) {
+      return value is string
+             && value.size() <= 2048
+             && value.matches(
+               '^https://([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(:[0-9]{1,5})?/[^\\s]*$'
+             );
+    }
+
     function isValidPropertyUpiConfig(propertyData) {
       return propertyData.keys().hasAll([
                        'upiId',
@@ -117,15 +125,73 @@ service cloud.firestore {
                     && propertyData.upiId.matches(
                       '^[A-Za-z0-9._-]{2,100}@[A-Za-z0-9.-]{2,100}$'
                     )
-                    && propertyData.upiQrImageUrl is string
-                    && propertyData.upiQrImageUrl.size() <= 2048
-                    && propertyData.upiQrImageUrl.matches(
-                      '^https://([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(:[0-9]{1,5})?/[^\\s]*$'
-                    )
+                    && isValidPropertyQrImageUrl(propertyData.upiQrImageUrl)
                     && propertyData.upiDisplayName is string
                     && propertyData.upiDisplayName.size() > 0
                     && propertyData.upiDisplayName.size() <= 100
                     && propertyData.upiDisplayName.matches('.*[^\\s].*');
+    }
+
+    function isValidPropertyUpiDetails(propertyData) {
+      return propertyData.keys().hasAll(['upiId', 'upiDisplayName'])
+             && propertyData.upiId is string
+             && propertyData.upiId.matches(
+               '^[A-Za-z0-9._-]{2,100}@[A-Za-z0-9.-]{2,100}$'
+             )
+             && propertyData.upiDisplayName is string
+             && propertyData.upiDisplayName.size() > 0
+             && propertyData.upiDisplayName.size() <= 100
+             && propertyData.upiDisplayName.matches('.*[^\\s].*')
+             && (
+               !('upiQrImageUrl' in propertyData)
+               || propertyData.upiQrImageUrl == null
+               || isValidPropertyQrImageUrl(propertyData.upiQrImageUrl)
+             );
+    }
+
+    function isValidPropertyGoogleMapsLink(propertyData) {
+      return !('googleMapsLink' in propertyData)
+             || propertyData.googleMapsLink == null
+             || (
+               propertyData.googleMapsLink is string
+               && propertyData.googleMapsLink.size() <= 2048
+               && propertyData.googleMapsLink.matches(
+                 '^https://(([A-Za-z0-9-]+\\.)*google\\.com|([A-Za-z0-9-]+\\.)*goo\\.gl)(:[0-9]{1,5})?(/[^\\s]*)?$'
+               )
+             );
+    }
+
+    function isValidPropertyAddress(propertyData) {
+      return propertyData.keys().hasAll([
+                       'name',
+                       'address',
+                       'streetAddress',
+                       'locality',
+                       'city',
+                       'state',
+                       'pinCode'
+                     ])
+             && propertyData.name is string
+             && propertyData.name.size() > 0
+             && propertyData.name.size() <= 100
+             && propertyData.address is string
+             && propertyData.address.size() > 0
+             && propertyData.address.size() <= 500
+             && propertyData.streetAddress is string
+             && propertyData.streetAddress.size() > 0
+             && propertyData.streetAddress.size() <= 160
+             && propertyData.locality is string
+             && propertyData.locality.size() > 0
+             && propertyData.locality.size() <= 100
+             && propertyData.city is string
+             && propertyData.city.size() > 0
+             && propertyData.city.size() <= 100
+             && propertyData.state is string
+             && propertyData.state.size() > 0
+             && propertyData.state.size() <= 100
+             && propertyData.pinCode is string
+             && propertyData.pinCode.matches('^[0-9]{6}$')
+             && isValidPropertyGoogleMapsLink(propertyData);
     }
 
     match /properties/{propertyId} {
@@ -133,6 +199,8 @@ service cloud.firestore {
                     && request.resource.data.landlordId == request.auth.uid
                     && request.resource.data.financialRevision == 0
                     && hasValidFinancialRevision(request.resource.data)
+                    && isValidPropertyAddress(request.resource.data)
+                    && isValidPropertyGoogleMapsLink(request.resource.data)
                     && isValidPropertyUpiConfig(request.resource.data);
 
       allow read: if
@@ -149,6 +217,11 @@ service cloud.firestore {
                     && onlyChangedFields([
                       'name',
                       'address',
+                      'streetAddress',
+                      'locality',
+                      'city',
+                      'state',
+                      'pinCode',
                       'googleMapsLink',
                       'status',
                       'lateFineConfig',
@@ -165,7 +238,25 @@ service cloud.firestore {
                          'upiQrImageUrl',
                          'upiDisplayName'
                        ])
-                     || isValidPropertyUpiConfig(request.resource.data)
+                     || isValidPropertyUpiDetails(request.resource.data)
+                    )
+                    && (
+                     !request.resource.data.diff(resource.data)
+                       .affectedKeys()
+                       .hasAny([
+                         'streetAddress',
+                         'locality',
+                         'city',
+                         'state',
+                         'pinCode'
+                       ])
+                     || isValidPropertyAddress(request.resource.data)
+                    )
+                    && (
+                     !request.resource.data.diff(resource.data)
+                       .affectedKeys()
+                       .hasAny(['googleMapsLink'])
+                     || isValidPropertyGoogleMapsLink(request.resource.data)
                     );
 
       allow delete: if false;
@@ -253,6 +344,42 @@ service cloud.firestore {
                     && request.resource.data.currentBaseRent >= 0;
 
       allow delete: if false;
+    }
+
+    // Security deposits are separate from rent charges and payments.
+    // All writes and decisions are performed by authenticated callables.
+    match /securityDeposits/{leaseId} {
+      allow read: if
+        (isLandlord() && resource.data.landlordId == request.auth.uid)
+        ||
+        (isTenant() && resource.data.tenantId == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    match /securityDepositAttempts/{attemptId} {
+      allow read: if
+        (isLandlord() && resource.data.landlordId == request.auth.uid)
+        ||
+        (isTenant() && resource.data.tenantId == request.auth.uid);
+      allow create, update, delete: if false;
+
+      match /events/{eventId} {
+        allow read: if
+          (isLandlord()
+            && get(
+              /databases/$(database)/documents/securityDepositAttempts/$(attemptId)
+            ).data.landlordId == request.auth.uid)
+          ||
+          (isTenant()
+            && get(
+              /databases/$(database)/documents/securityDepositAttempts/$(attemptId)
+            ).data.tenantId == request.auth.uid);
+        allow create, update, delete: if false;
+      }
+    }
+
+    match /securityDepositUtrClaims/{claimId} {
+      allow read, write: if false;
     }
 
     // ───────────────────────── RENT CHARGES ─────────────────────────

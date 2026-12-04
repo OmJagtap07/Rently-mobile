@@ -165,7 +165,9 @@ class FirestoreTenantPaymentHistoryRepository
 
   @override
   Stream<List<TenantPaymentHistoryEntry>> watchTenantPayments() {
-    final tenantId = _uidProvider?.call() ?? _auth?.currentUser?.uid;
+    final tenantId =
+        _uidProvider?.call() ??
+        (_auth ?? FirebaseAuth.instance).currentUser?.uid;
     if (tenantId == null) {
       return Stream.error(StateError('User is not authenticated.'));
     }

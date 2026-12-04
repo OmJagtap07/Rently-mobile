@@ -22,6 +22,7 @@ import {
   deliveryRetryDelayMs,
   expandNotificationDeliveries,
   recoverNotificationDeliveries,
+  resolveRentChargeLifecycleStatus,
   run1stTenantNotifications,
   run25thLandlordReminder,
 } from "./billing_notifications.js";
@@ -56,6 +57,25 @@ function stableId(prefix: string, ...parts: string[]): string {
 function tokenHash(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
+
+describe("rent-charge lifecycle status", () => {
+  it.each([
+    ["2026-11-10", "2026-11-09", "finalized"],
+    ["2026-11-10", "2026-11-10", "due"],
+    ["2026-11-10", "2026-11-11", "overdue"],
+  ] as const)(
+    "resolves due date %s against today %s",
+    (dueDate, utcDate, expected) => {
+      expect(resolveRentChargeLifecycleStatus(dueDate, utcDate))
+        .toBe(expected);
+    },
+  );
+
+  it("keeps malformed due dates from becoming payable", () => {
+    expect(resolveRentChargeLifecycleStatus("not-a-date", "2026-11-17"))
+      .toBe("finalized");
+  });
+});
 
 /**
  * Removes documents created by these emulator integration tests.
@@ -237,6 +257,7 @@ describe("1st tenant bill notification", () => {
         db.collection("rentCharges").doc(currentBillId).set({
           status: "finalized",
           billingMonth: "2026-11",
+          dueDate: "2026-11-10",
           tenantId,
           landlordId,
           propertyId,
@@ -245,6 +266,7 @@ describe("1st tenant bill notification", () => {
         db.collection("rentCharges").doc(priorMonthBillId).set({
           status: "finalized",
           billingMonth: "2026-10",
+          dueDate: "2026-12-10",
           tenantId,
           total: 90000,
         }),
@@ -323,6 +345,7 @@ describe("1st tenant bill notification", () => {
       db.collection("rentCharges").doc(utcAprilBillId).set({
         status: "finalized",
         billingMonth: "2026-04",
+        dueDate: "2026-04-10",
         tenantId,
         landlordId,
         propertyId,
@@ -330,7 +353,7 @@ describe("1st tenant bill notification", () => {
       }),
     ]);
 
-    await run1stTenantNotifications(db, "2026-04-01T00:00:00Z");
+    await run1stTenantNotifications(db, "2026-04-10T00:00:00Z");
 
     expect((await db.collection("rentCharges").doc(utcMarchBillId).get())
       .get("status")).toBe("finalized");

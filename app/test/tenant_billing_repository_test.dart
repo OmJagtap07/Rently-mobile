@@ -1,5 +1,13 @@
 import 'package:app/services/tenant_billing_repository.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_auth_platform_interface/firebase_auth_platform_interface.dart'
+    as auth_platform;
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_core_platform_interface/firebase_core_platform_interface.dart'
+    as core_platform;
 import 'package:flutter_test/flutter_test.dart';
+
+late _TestFirebaseAuthPlatform _authPlatform;
 
 Map<String, dynamic> rentCharge({
   String status = 'due',
@@ -25,6 +33,103 @@ Map<String, dynamic> rentCharge({
 };
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUpAll(() async {
+    Firebase.delegatePackingProperty = _TestFirebasePlatform();
+    await Firebase.initializeApp(
+      options: const FirebaseOptions(
+        apiKey: 'test-api-key',
+        appId: '1:123456789:web:test',
+        messagingSenderId: '123456789',
+        projectId: 'rently-tenant-billing-test',
+      ),
+    );
+    _authPlatform = _TestFirebaseAuthPlatform(appInstance: Firebase.app());
+    auth_platform.FirebaseAuthPlatform.instance = _authPlatform;
+  });
+
+  setUp(() {
+    _authPlatform.currentUser = null;
+  });
+
+  test('default repository uses the authenticated Firebase UID', () async {
+    _authPlatform.currentUser = _testUser('authenticated-tenant');
+    String? queriedTenant;
+    final repository = FirestoreTenantBillingRepository(
+      watchDocuments: (tenantId) {
+        queriedTenant = tenantId;
+        return Stream.value([
+          MapEntry('lease-1_2026-11', {
+            ...rentCharge(status: 'finalized'),
+            'tenantId': tenantId,
+          }),
+        ]);
+      },
+    );
+
+    final bills = await repository.watchTenantBills().first;
+
+    expect(queriedTenant, 'authenticated-tenant');
+    expect(bills.single.status, 'finalized');
+  });
+
+  test(
+    'default repository reports unauthenticated when no user is signed in',
+    () async {
+      var queryStarted = false;
+      final repository = FirestoreTenantBillingRepository(
+        watchDocuments: (_) {
+          queryStarted = true;
+          return Stream.value(const []);
+        },
+      );
+
+      await expectLater(
+        repository.watchTenantBills(),
+        emitsError(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            'User is not authenticated.',
+          ),
+        ),
+      );
+
+      expect(queryStarted, isFalse);
+    },
+  );
+
+  test('uses the injected FirebaseAuth instance when provided', () async {
+    _authPlatform.currentUser = _testUser('injected-auth-tenant');
+    String? queriedTenant;
+    final repository = FirestoreTenantBillingRepository(
+      auth: FirebaseAuth.instance,
+      watchDocuments: (tenantId) {
+        queriedTenant = tenantId;
+        return Stream.value(const []);
+      },
+    );
+
+    await repository.watchTenantBills().first;
+
+    expect(queriedTenant, 'injected-auth-tenant');
+  });
+
+  test('logs and preserves tenant bill stream errors', () async {
+    final error = FirebaseException(
+      plugin: 'cloud_firestore',
+      code: 'permission-denied',
+      message: 'Read was denied.',
+    );
+    final repository = FirestoreTenantBillingRepository(
+      uidProvider: () => 'tenant-42',
+      watchDocuments: (_) => Stream.error(error, StackTrace.current),
+    );
+
+    await expectLater(repository.watchTenantBills(), emitsError(same(error)));
+  });
+
   test('scopes the query to the authenticated tenant and retains ended-lease bills', () async {
     String? queriedTenant;
     final repository = FirestoreTenantBillingRepository(
@@ -51,14 +156,14 @@ void main() {
         getDocument: (tenantId, billId) async {
           requestedTenant = tenantId;
           expect(billId, 'bill-1');
-          return {...rentCharge(), 'tenantId': tenantId};
+          return {...rentCharge(status: 'finalized'), 'tenantId': tenantId};
         },
       );
 
       final fetched = await repository.fetchTenantBillFromServer('bill-1');
       expect(requestedTenant, 'tenant-42');
       expect(fetched?.id, 'bill-1');
-      expect(fetched?.status, 'due');
+      expect(fetched?.status, 'finalized');
 
       final foreignBillRepository = FirestoreTenantBillingRepository(
         uidProvider: () => 'tenant-42',
@@ -313,4 +418,85 @@ void main() {
       throwsFormatException,
     );
   });
+}
+
+auth_platform.UserPlatform _testUser(String uid) => _TestUserPlatform(
+  _authPlatform,
+  auth_platform.InternalUserDetails(
+    userInfo: auth_platform.InternalUserInfo(
+      uid: uid,
+      isAnonymous: false,
+      isEmailVerified: true,
+    ),
+    providerData: const [],
+  ),
+);
+
+class _TestFirebasePlatform extends core_platform.FirebasePlatform {
+  core_platform.FirebaseAppPlatform? _app;
+
+  @override
+  List<core_platform.FirebaseAppPlatform> get apps =>
+      _app == null ? const [] : [_app!];
+
+  @override
+  core_platform.FirebaseAppPlatform app([
+    String name = core_platform.defaultFirebaseAppName,
+  ]) {
+    final app = _app;
+    if (app == null || app.name != name) {
+      throw StateError('Firebase app $name has not been initialized.');
+    }
+    return app;
+  }
+
+  @override
+  Future<core_platform.FirebaseAppPlatform> initializeApp({
+    String? name,
+    FirebaseOptions? options,
+  }) async {
+    if (options == null) throw ArgumentError.notNull('options');
+    return _app = core_platform.FirebaseAppPlatform(
+      name ?? core_platform.defaultFirebaseAppName,
+      options,
+    );
+  }
+}
+
+class _TestFirebaseAuthPlatform extends auth_platform.FirebaseAuthPlatform {
+  _TestFirebaseAuthPlatform({required super.appInstance});
+
+  auth_platform.UserPlatform? _user;
+
+  @override
+  auth_platform.FirebaseAuthPlatform delegateFor({required FirebaseApp app}) =>
+      this;
+
+  @override
+  auth_platform.FirebaseAuthPlatform setInitialValues({
+    auth_platform.InternalUserDetails? currentUser,
+    String? languageCode,
+  }) {
+    if (currentUser != null) {
+      _user = _TestUserPlatform(this, currentUser);
+    }
+    return this;
+  }
+
+  @override
+  auth_platform.UserPlatform? get currentUser => _user;
+
+  @override
+  set currentUser(auth_platform.UserPlatform? user) => _user = user;
+}
+
+class _TestUserPlatform extends auth_platform.UserPlatform {
+  _TestUserPlatform(
+    auth_platform.FirebaseAuthPlatform auth,
+    auth_platform.InternalUserDetails details,
+  ) : super(auth, _TestMultiFactorPlatform(auth), details);
+}
+
+class _TestMultiFactorPlatform extends auth_platform.MultiFactorPlatform {
+  _TestMultiFactorPlatform(super.auth);
 }

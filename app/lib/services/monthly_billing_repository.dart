@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../design_system/rently_currency.dart';
+
 class BillingLease {
   const BillingLease({
     required this.id,
@@ -132,12 +134,7 @@ abstract interface class MonthlyBillingRepository {
 }
 
 String formatPaise(int amount) {
-  final absoluteAmount = amount.abs();
-  final rupees = absoluteAmount ~/ 100;
-  final paise = amount.abs() % 100;
-  final sign = amount < 0 ? '-' : '';
-  if (paise == 0) return '₹$sign$rupees';
-  return '₹$sign$rupees.${paise.toString().padLeft(2, '0')}';
+  return formatIndianRupeesFromPaise(amount);
 }
 
 int? parseRupeesToPaise(String value) {

@@ -795,10 +795,22 @@ describe("payment proof upload endpoint service", () => {
       "tenant",
       prepareInput(fixture, {bytes: image.length}),
     );
-    cloudinaryState.uploadError = new Error("Cloudinary unavailable");
+    cloudinaryState.uploadError = Object.assign(
+      new Error("Cloudinary unavailable"),
+      {cloudinaryStatus: 401},
+    );
     await expect(
       service.upload(prepared.uploadToken, image),
-    ).rejects.toMatchObject({status: 502});
+    ).rejects.toMatchObject({status: 502, cloudinaryStatus: 401});
+    const dnsFailure = Object.assign(new Error("fetch failed"), {
+      cause: Object.assign(new Error("DNS lookup failed"), {
+        code: "ENOTFOUND",
+      }),
+    });
+    cloudinaryState.uploadError = dnsFailure;
+    await expect(
+      service.upload(prepared.uploadToken, image),
+    ).rejects.toMatchObject({status: 502, networkCode: "ENOTFOUND"});
     const payments = await db
       .collection("payments")
       .where("tenantId", "==", fixture.uid)
@@ -2053,6 +2065,32 @@ describe("landlord UPI payment verification", () => {
 });
 
 describe("Cloudinary adapter", () => {
+  it("retains a safe upstream status for upload diagnostics", async () => {
+    const fetchMock = jest.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({error: {message: "invalid Cloudinary credentials"}}),
+        {status: 401},
+      ),
+    );
+    try {
+      const gateway = createCloudinaryGateway({
+        cloudName: "demo",
+        apiKey: "server-api-key",
+        apiSecret: "server-api-secret",
+      });
+      await expect(
+        gateway.upload(
+          Buffer.from("proof"),
+          "png",
+          "unguessable-id",
+          "rently/payment-proofs",
+        ),
+      ).rejects.toMatchObject({cloudinaryStatus: 401});
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
   it("verifies the exact Cloudinary asset and configured account", async () => {
     const asset = {
       public_id: "proof-id",

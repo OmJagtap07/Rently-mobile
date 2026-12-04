@@ -1,0 +1,41 @@
+{
+  "correlationId": "dedup_test",
+  "eventCount": 3,
+  "events": [
+    {
+      "timestamp": "2026-11-16T16:32:53.265666Z",
+      "correlationId": "dedup_test",
+      "eventName": "run_started",
+      "elapsedMs": 0,
+      "details": {
+        "correlationId": "dedup_test"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:53.269325Z",
+      "correlationId": "dedup_test",
+      "eventName": "stream_builder_transition",
+      "elapsedMs": 4,
+      "dashboardUid": "dash_1",
+      "details": {
+        "connectionState": "waiting",
+        "hasData": false,
+        "hasError": false,
+        "renderedBranch": "loading_state"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:53.272009Z",
+      "correlationId": "dedup_test",
+      "eventName": "stream_builder_transition",
+      "elapsedMs": 7,
+      "dashboardUid": "dash_1",
+      "details": {
+        "connectionState": "active",
+        "hasData": true,
+        "hasError": false,
+        "renderedBranch": "dashboard_loaded"
+      }
+    }
+  ]
+}

@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:developer' as developer;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 
 import 'monthly_billing_repository.dart';
 
@@ -180,9 +182,57 @@ class FirestoreTenantBillingRepository implements TenantBillingRepository {
   final TenantBillDocumentStream? _watchDocuments;
   final TenantBillDocumentGetter? _getDocument;
 
+  Future<void> _logTenantBillsStreamError(
+    Object error,
+    StackTrace stackTrace,
+    String? streamUid,
+  ) async {
+    if (!kDebugMode) return;
+
+    final auth = _auth ?? (_uidProvider == null ? FirebaseAuth.instance : null);
+    final user = auth?.currentUser;
+    bool? hasTenantRoleClaim;
+
+    if (user != null) {
+      try {
+        final tokenResult = await user.getIdTokenResult();
+        if (auth?.currentUser?.uid == user.uid) {
+          hasTenantRoleClaim = tokenResult.claims?['role'] == 'tenant';
+        }
+      } on Object catch (claimError, claimStackTrace) {
+        developer.log(
+          'Unable to inspect the tenant role claim while diagnosing a bill '
+          'stream error (exceptionType=${claimError.runtimeType}).',
+          name: 'rently.tenant_billing',
+          error: claimError,
+          stackTrace: claimStackTrace,
+          level: 900,
+        );
+      }
+    }
+
+    final currentUid = auth?.currentUser?.uid;
+    final firebaseDetails = error is FirebaseException
+        ? ' firebaseCode=${error.code} firebaseMessage=${error.message}'
+        : '';
+    developer.log(
+      'Tenant rent-bill stream failed: exceptionType=${error.runtimeType} '
+      'streamUid=$streamUid currentUid=${currentUid ?? '<signed-out>'} '
+      'hasTenantRoleClaim=${hasTenantRoleClaim ?? 'unavailable'}'
+      '$firebaseDetails',
+      name: 'rently.tenant_billing',
+      error: error,
+      stackTrace: stackTrace,
+      level: 1000,
+    );
+  }
+
+  String? _authenticatedUid() =>
+      _uidProvider?.call() ?? (_auth ?? FirebaseAuth.instance).currentUser?.uid;
+
   @override
   Future<TenantRentBill?> fetchTenantBillFromServer(String billId) async {
-    final uid = _uidProvider?.call() ?? _auth?.currentUser?.uid;
+    final uid = _authenticatedUid();
     if (uid == null) {
       throw StateError('User is not authenticated.');
     }
@@ -205,38 +255,52 @@ class FirestoreTenantBillingRepository implements TenantBillingRepository {
 
   @override
   Stream<List<TenantRentBill>> watchTenantBills() {
-    final uid = _uidProvider?.call() ?? _auth?.currentUser?.uid;
+    final uid = _authenticatedUid();
+    final Stream<List<TenantBillDocumentData>> documents;
     if (uid == null) {
-      return Stream.error(StateError('User is not authenticated.'));
+      documents = Stream.error(StateError('User is not authenticated.'));
+    } else {
+      documents =
+          _watchDocuments?.call(uid) ??
+          (_firestore ?? FirebaseFirestore.instance)
+              .collection('rentCharges')
+              .where('tenantId', isEqualTo: uid)
+              .snapshots()
+              .map(
+                (snapshot) => snapshot.docs
+                    .map((doc) => MapEntry(doc.id, doc.data()))
+                    .toList(growable: false),
+              );
     }
 
-    final documents =
-        _watchDocuments?.call(uid) ??
-        (_firestore ?? FirebaseFirestore.instance)
-            .collection('rentCharges')
-            .where('tenantId', isEqualTo: uid)
-            .snapshots()
-            .map(
-              (snapshot) => snapshot.docs
-                  .map((doc) => MapEntry(doc.id, doc.data()))
-                  .toList(growable: false),
-            );
-
-    return documents.map((records) {
-      final bills = <TenantRentBill>[];
-      for (final record in records) {
-        if (record.value['status'] == 'draft') continue;
-        try {
-          bills.add(TenantRentBill.fromMap(record.key, record.value));
-        } on FormatException catch (error) {
-          developer.log(
-            'Skipping malformed tenant rent charge ${record.key}: ${error.message}',
-            name: 'rently.tenant_billing',
-            level: 900,
-          );
-        }
-      }
-      return bills;
-    });
+    return documents
+        .map((records) {
+          final bills = <TenantRentBill>[];
+          for (final record in records) {
+            if (record.value['status'] == 'draft') continue;
+            try {
+              bills.add(TenantRentBill.fromMap(record.key, record.value));
+            } on FormatException catch (error) {
+              developer.log(
+                'Skipping malformed tenant rent charge ${record.key}: '
+                '${error.message}',
+                name: 'rently.tenant_billing',
+                level: 900,
+              );
+            }
+          }
+          return bills;
+        })
+        .transform(
+          StreamTransformer<
+            List<TenantRentBill>,
+            List<TenantRentBill>
+          >.fromHandlers(
+            handleError: (error, stackTrace, sink) {
+              unawaited(_logTenantBillsStreamError(error, stackTrace, uid));
+              sink.addError(error, stackTrace);
+            },
+          ),
+        );
   }
 }

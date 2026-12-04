@@ -1,9 +1,9 @@
 # Rently 2.0 — Cloud Function Contracts (Phase 2, Frozen)
 
 **Status:** Frozen for implementation
-**Version:** 1.9 — trusted rent-charge draft writes
-**Date:** 15 November 2026
-**Depends on:** `schema.md` v1.10, `authorization.md` v1.7
+**Version:** 1.10 — security-deposit collection
+**Date:** 26 November 2026
+**Depends on:** `schema.md` v1.11, `authorization.md` v1.8
 **Next:** `firestore.rules`
 
 ---
@@ -109,24 +109,30 @@ Deliberately excludes `joinCode`, `landlordId`, and any other field — this is 
 
 **Input:**
 ```ts
-{ joinRequestId: string, unitId: string }
+{
+  joinRequestId: string,
+  unitId: string,
+  securityDepositRequiredPaise: number // non-negative safe integer
+}
 ```
 
 **Validation:**
 - `joinRequests/{joinRequestId}` exists, `status == 'pending'`, `landlordId == caller.uid`.
 - `units/{unitId}` exists, `propertyId == joinRequests.propertyId`, `landlordId == caller.uid`, `status == 'vacant'`.
 - Re-read `users/{joinRequests.tenantId}.activeLeaseId` **inside the transaction** — must be `null`. (This is the race-condition check flagged earlier: two landlords accepting the same tenant near-simultaneously must not both succeed.)
+- `securityDepositRequiredPaise` must be a non-negative safe integer in paise. Zero means no deposit is required.
 
 **Transaction steps (in one `runTransaction`):**
 1. `joinRequests/{id}.status = 'accepted'`, `respondedAt = now`, `respondedBy = caller.uid`.
 2. Create `leases/{newLeaseId}`: `tenantId`, `landlordId`, `propertyId`, `unitId`, `joiningDate` (input or `today`), `currentBaseRent = units.baseRent`, `status: 'active'`.
-3. `units/{unitId}.currentLeaseId = newLeaseId`, `status = 'occupied'`.
-4. `users/{tenantId}.activeLeaseId = newLeaseId`.
-5. **Query `joinRequests` where `tenantId == joinRequests.tenantId` and `status == 'pending'` (a bounded read via `transaction.get(query)`, supported in the Admin SDK), excluding the request being accepted, and set each to `status = 'rejected'`, `autoRejected: true`, `respondedAt = now`, `respondedBy` left absent.** This is the resolved auto-reject behavior (schema.md §4): once a tenant has an active lease, any other pending applications no longer represent a valid future tenancy, and leaving them visible would let another landlord act on a stale request. A tenant is expected to hold only a handful of pending requests at once, so this stays a small, bounded read.
+3. Create `securityDeposits/{newLeaseId}` with the lease's IDs and display snapshots, `amountRequiredPaise`, `amountVerifiedPaise: 0`, and status `not_required` for a zero requirement or `unpaid` otherwise. Creating the lease or aggregate never implies deposit receipt.
+4. `units/{unitId}.currentLeaseId = newLeaseId`, `status = 'occupied'`.
+5. `users/{tenantId}.activeLeaseId = newLeaseId`.
+6. **Query `joinRequests` where `tenantId == joinRequests.tenantId` and `status == 'pending'` (a bounded read via `transaction.get(query)`, supported in the Admin SDK), excluding the request being accepted, and set each to `status = 'rejected'`, `autoRejected: true`, `respondedAt = now`, `respondedBy` left absent.** This is the resolved auto-reject behavior (schema.md §4): once a tenant has an active lease, any other pending applications no longer represent a valid future tenancy, and leaving them visible would let another landlord act on a stale request. A tenant is expected to hold only a handful of pending requests at once, so this stays a small, bounded read.
 
 **Result:** `{ leaseId: string, autoRejectedCount: number }`
 
-**Errors:** `failed-precondition` (unit not vacant, request not pending, or tenant already has an active lease — the race-condition case), `not-found`, `permission-denied`.
+**Errors:** `invalid-argument` (invalid deposit amount), `failed-precondition` (unit not vacant, request not pending, or tenant already has an active lease — the race-condition case), `not-found`, `permission-denied`.
 
 **Idempotency:** re-calling with the same `joinRequestId` after success fails fast with `failed-precondition` (`status` is no longer `pending`) — safe to retry, won't double-create a lease or re-run the auto-rejection.
 
@@ -944,6 +950,124 @@ version `1`, so its first correction can have a higher version if earlier
 archive/unarchive events occurred. No pre-rollout event is fabricated, and
 prior-to-rollout values already overwritten cannot be recovered.
 
+## 11.1 Security-deposit collection
+
+### `acceptJoinRequest` deposit initialization
+
+The landlord supplies `securityDepositRequiredPaise` as a non-negative safe
+integer. The acceptance transaction creates the active lease and
+`securityDeposits/{leaseId}` with the same authoritative lease ownership
+references, the requested requirement, `amountVerifiedPaise: 0`, and status
+`not_required` for zero or `unpaid` otherwise. Deposit receipt is not a
+precondition for allocating the unit or activating the lease. A lease is
+never marked as having a received deposit merely because this aggregate is
+created.
+
+### `prepareSecurityDepositProofUpload`
+
+**Trigger:** callable
+**Auth:** authenticated tenant; caller must own the active lease and its
+`users.activeLeaseId` must match.
+
+**Input:**
+```ts
+{
+  leaseId: string,
+  idempotencyKey: string, // UUID
+  recipientNameConfirmed: true,
+  format: 'jpg' | 'jpeg' | 'png' | 'webp',
+  bytes: number // 1–5,000,000 inclusive
+}
+```
+
+**Validation:** the active lease, tenant profile, and
+`securityDeposits/{leaseId}` must agree on tenant, landlord, property, and
+unit IDs. The deposit must have a positive outstanding balance and no pending
+attempt. The owning property's UPI configuration must be valid. The upload
+intent is scoped to `security_deposit`, the lease/deposit ID, and the
+authenticated tenant. The function returns an opaque scoped token for the
+existing `uploadPaymentProof` HTTPS endpoint. Cloudinary credentials and
+standard Cloudinary signatures are never returned to the client.
+
+**Result:** `{ success: true, uploadIntentId, uploadUrl, uploadToken, uploadPermissionExpiresAt, intentExpiresAt }`.
+
+### `submitSecurityDepositPayment`
+
+**Trigger:** callable
+**Auth:** authenticated tenant; role and active-lease ownership are checked
+again in the transaction.
+
+**Input:**
+```ts
+{
+  leaseId: string,
+  uploadIntentId: string, // 64-character SHA-256 ID
+  idempotencyKey: string, // UUID
+  amountPaise: number, // positive safe integer, at most remaining balance
+  transactionRef: string // trimmed 6–30 character ASCII alphanumeric UTR
+}
+```
+
+**Transaction:** revalidate the active lease, profile, aggregate, property,
+intent scope, uploaded Cloudinary metadata, remaining verified balance, and
+global UTR claim. Create one immutable pending attempt and its `submitted`
+event; consume the intent, claim the UTR, set the aggregate to
+`pending_verification`, and increment the property's `financialRevision`.
+Only one attempt may be awaiting review for a deposit. Pending submissions
+never increment the verified balance or mark the deposit received.
+
+**Result:** `{ success: true, attemptId, status: 'pending_verification' }`.
+
+**Errors:** `unauthenticated`, `permission-denied`, `invalid-argument`,
+`not-found`, `failed-precondition`, `already-exists`.
+
+**Idempotency:** an identical retry with the same UUID returns the existing
+attempt; any changed lease, amount, UTR, or upload intent with that UUID is
+rejected. A UTR claim is unique across security-deposit attempts.
+
+### `reviewSecurityDepositPayment`
+
+**Trigger:** callable
+**Auth:** authenticated landlord; caller must own the deposit, lease, and
+property.
+
+**Input:**
+```ts
+{
+  attemptId: string, // UUID and attempt document ID
+  decision: 'accept' | 'reject',
+  rejectionReason?: string // required for reject, 3–500 trimmed characters
+}
+```
+
+**Transaction:** accept only a currently pending attempt whose ownership
+references still match its lease, deposit, property, and tenant. Acceptance
+adds the installment exactly once to `amountVerifiedPaise`; the aggregate
+becomes `partially_received` or `received`. Rejection records the required
+reason and preserves the attempt while releasing the pending slot; the
+aggregate becomes `unpaid` or `partially_received`, based only on previously
+verified amounts. Both decisions append an immutable event, use server
+timestamps, and increment the property's `financialRevision`. Retrying the
+same decision by the same landlord is idempotent; another decision or actor
+cannot overwrite the outcome.
+
+**Result:** `{ success: true, attemptId, decision, depositStatus }`.
+
+**Errors:** `unauthenticated`, `permission-denied`, `invalid-argument`,
+`not-found`, `failed-precondition`.
+
+### Financial report extension
+
+The existing cursor-paginated property report reads security-deposit attempts
+as a separate cursor stream (`depositAttempts`) and returns a separate
+`securityDeposits` result containing `verified` and `pending` amount/count
+metrics. Metrics are attributed by the attempt's `submittedAt` month in
+`Asia/Kolkata`. Rejected attempts are excluded. No deposit amount contributes
+to rent collection, rent outstanding, or rental income. Incrementing
+`financialRevision` on submission and each review decision keeps report
+pagination revision checks consistent when an attempt enters, leaves, or
+changes report categories.
+
 ## 12. Payment proof cleanup and expired upload recovery
 
 **Trigger:** server-only outbox workers and scheduled recovery; no client
@@ -1065,6 +1189,10 @@ VAPID key, and authorized hosting origin are configured.
 | createJoinRequest | callable | tenant |
 | acceptJoinRequest | callable | landlord |
 | endLease | callable | landlord |
+| prepareSecurityDepositProofUpload | callable | tenant |
+| uploadPaymentProof (`security_deposit` intent scope) | HTTPS upload endpoint | tenant with valid scoped upload token |
+| submitSecurityDepositPayment | callable | tenant |
+| reviewSecurityDepositPayment | callable | owning landlord |
 | finalizeRentCharge | callable | landlord |
 | applyManualFine | callable | landlord |
 | applyAdjustment | callable | landlord |
@@ -1120,6 +1248,12 @@ metadata.
   or neither; duplicate UTR claims; same-key identical retry; same-key
   different-payload rejection; concurrent distinct submissions; and new
   payment/UTR after rejection without overwriting history.
+- Security-deposit tests: zero and non-zero aggregate creation without
+  blocking lease activation; active-lease tenant ownership; scoped proof
+  upload; paise validation and remaining-balance limit; one pending attempt;
+  idempotent submission and review; global UTR uniqueness; rejection history
+  and replacement attempts; report isolation, submission-month attribution,
+  and financial-revision changes; direct Firestore writes denied.
 - Verification tests: owning landlord accept/reject, foreign landlord denied,
   each predefined rejection reason, explanation rejected for predefined
   reasons even when blank, trimmed `other` explanation required within

@@ -377,7 +377,7 @@ void main() {
 
       expect(find.text('Bill breakdown'), findsOneWidget);
       expect(find.text('Monthly rent'), findsOneWidget);
-      expect(find.text('₹1200'), findsOneWidget);
+      expect(find.text('₹1,200'), findsOneWidget);
       expect(find.text('Electricity'), findsOneWidget);
       expect(find.text('₹12.50'), findsOneWidget);
       expect(find.text('Due date: 10 Nov 2026'), findsOneWidget);
@@ -385,7 +385,7 @@ void main() {
       expect(find.byKey(const Key('tenant-bill-total')), findsOneWidget);
       expect(
         tester.widget<Text>(find.byKey(const Key('tenant-bill-total'))).data,
-        '₹1212.50',
+        '₹1,212.50',
       );
     },
   );
@@ -412,9 +412,9 @@ void main() {
     expect(find.text('Late fines added'), findsOneWidget);
     expect(find.text('₹5'), findsOneWidget);
     expect(find.text('Adjustment credit'), findsOneWidget);
-    expect(find.text('₹-2.50'), findsOneWidget);
+    expect(find.text('-₹2.50'), findsOneWidget);
     expect(find.text('Total payable'), findsOneWidget);
-    expect(find.text('₹1215'), findsOneWidget);
+    expect(find.text('₹1,215'), findsOneWidget);
     expect(
       find.text(
         'Line items form the subtotal. Fines and adjustments are shown separately.',

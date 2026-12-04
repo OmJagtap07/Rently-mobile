@@ -12,6 +12,7 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
+  deleteField,
   collection,
   query,
   where,
@@ -27,6 +28,16 @@ const validPropertyUpiConfig = {
   upiId: 'owner@bank',
   upiQrImageUrl: 'https://images.example.com/qr.png',
   upiDisplayName: 'Property Owner'
+};
+const validPropertyAddress = {
+  name: 'Example Property',
+  address: '1 Main Street, Indiranagar, Bengaluru, Karnataka, 560001',
+  streetAddress: '1 Main Street',
+  locality: 'Indiranagar',
+  city: 'Bengaluru',
+  state: 'Karnataka',
+  pinCode: '560001',
+  googleMapsLink: 'https://maps.google.com/?q=1+Main+Street',
 };
 
 beforeAll(async () => {
@@ -70,6 +81,35 @@ beforeEach(async () => {
     // 4. leases
     await setDoc(doc(db, 'leases', 'leaseA1'), { landlordId: 'landlordA', tenantId: 'tenantA', propertyId: 'propertyA1', unitId: 'unitA1', status: 'active', currentBaseRent: 1000 });
     await setDoc(doc(db, 'leases', 'leaseEnded'), { landlordId: 'landlordA', tenantId: 'tenantA', propertyId: 'propertyA1', unitId: 'unitA1', status: 'ended', currentBaseRent: 1000 });
+
+    // Security deposits stay separate from rent charges and payments.
+    await setDoc(doc(db, 'securityDeposits', 'leaseA1'), {
+      leaseId: 'leaseA1',
+      landlordId: 'landlordA',
+      tenantId: 'tenantA',
+      propertyId: 'propertyA1',
+      unitId: 'unitA1',
+      amountRequiredPaise: 100000,
+      amountVerifiedPaise: 25000,
+      status: 'partially_received',
+      createdAt: Timestamp.now(),
+      updatedAt: Timestamp.now()
+    });
+    await setDoc(doc(db, 'securityDepositAttempts', 'depositAttemptA1'), {
+      leaseId: 'leaseA1',
+      landlordId: 'landlordA',
+      tenantId: 'tenantA',
+      propertyId: 'propertyA1',
+      unitId: 'unitA1',
+      amountPaise: 25000,
+      status: 'pending_verification',
+      submittedAt: Timestamp.now()
+    });
+    await setDoc(doc(db, 'securityDepositAttempts', 'depositAttemptA1', 'events', 'submitted'), {
+      actorId: 'tenantA',
+      type: 'submitted',
+      at: Timestamp.now()
+    });
 
     // 5. rentCharges
     await setDoc(doc(db, 'rentCharges', 'leaseA1_2026-10'), {
@@ -195,7 +235,34 @@ describe('3. properties', () => {
     await assertSucceeds(setDoc(doc(db, 'properties', 'newProp1'), {
       landlordId: 'landlordA',
       financialRevision: 0,
+      ...validPropertyAddress,
       ...validPropertyUpiConfig
+    }));
+  });
+  it('P-17 requires a complete structured address when creating a property', async () => {
+    const db = getContext('landlord', 'landlordA').firestore();
+    await assertFails(setDoc(doc(db, 'properties', 'missingAddress'), {
+      landlordId: 'landlordA',
+      financialRevision: 0,
+      name: 'Example Property',
+      address: '1 Main Street',
+      ...validPropertyUpiConfig
+    }));
+    await assertFails(setDoc(doc(db, 'properties', 'invalidPin'), {
+      landlordId: 'landlordA',
+      financialRevision: 0,
+      ...validPropertyAddress,
+      pinCode: '12345',
+      ...validPropertyUpiConfig
+    }));
+  });
+  it('P-18 allows completing a legacy address without changing ownership', async () => {
+    const db = getContext('landlord', 'landlordA').firestore();
+    await assertFails(updateDoc(doc(db, 'properties', 'propertyA1'), {
+      city: 'Bengaluru',
+    }));
+    await assertSucceeds(updateDoc(doc(db, 'properties', 'propertyA1'), {
+      ...validPropertyAddress,
     }));
   });
   it('P-2 landlordA Create property for landlordB -> DENY', async () => {
@@ -250,6 +317,17 @@ describe('3. properties', () => {
       updatedAt: Timestamp.now()
     }));
   });
+  it('P-19 landlordA can remove the QR image without changing UPI identity', async () => {
+    const db = getContext('landlord', 'landlordA').firestore();
+    await assertSucceeds(updateDoc(doc(db, 'properties', 'propertyA1'), {
+      upiQrImageUrl: deleteField(),
+      updatedAt: Timestamp.now(),
+    }));
+    const property = await getDoc(doc(db, 'properties', 'propertyA1'));
+    expect(property.data()?.upiId).toBe('owner@bank');
+    expect(property.data()?.upiDisplayName).toBe('Property Owner');
+    expect(property.data()).not.toHaveProperty('upiQrImageUrl');
+  });
   it('P-12 tenantA reads property UPI details but cannot change them -> DENY', async () => {
     const db = getContext('tenant', 'tenantA').firestore();
     const property = await getDoc(doc(db, 'properties', 'propertyA1'));
@@ -274,6 +352,7 @@ describe('3. properties', () => {
     await assertFails(setDoc(doc(db, 'properties', `invalid-${_caseName}`), {
       landlordId: 'landlordA',
       financialRevision: 0,
+      ...validPropertyAddress,
       ...config
     }));
   });
@@ -527,6 +606,21 @@ describe('7. rentCharges', () => {
   it('RC-13 landlordB Read tenantA bill -> DENY', async () => {
     const db = getContext('landlord', 'landlordB').firestore();
     await assertFails(getDoc(doc(db, 'rentCharges', 'leaseA1_2026-10')));
+  });
+  it('tenantA can query their own finalized rent charges', async () => {
+    const db = getContext('tenant', 'tenantA').firestore();
+    const bills = await getDocs(query(
+      collection(db, 'rentCharges'),
+      where('tenantId', '==', 'tenantA')
+    ));
+
+    expect(
+      bills.docs.some(
+        (bill) =>
+          bill.id === 'leaseA1_2026-09' &&
+          bill.data().status === 'finalized'
+      )
+    ).toBe(true);
   });
   it('RC-14 landlordA Delete bill -> DENY', async () => {
     const db = getContext('landlord', 'landlordA').firestore();
@@ -882,6 +976,118 @@ describe('8. payments', () => {
   it('PAY-11 landlordA Delete payment -> DENY', async () => {
     const db = getContext('landlord', 'landlordA').firestore();
     await assertFails(deleteDoc(doc(db, 'payments', 'paymentA1')));
+  });
+});
+
+describe('security deposits', () => {
+  it('allows the tenant and owning landlord to read their deposit', async () => {
+    await assertSucceeds(
+      getDoc(doc(getContext('tenant', 'tenantA').firestore(), 'securityDeposits', 'leaseA1'))
+    );
+    await assertSucceeds(
+      getDoc(doc(getContext('landlord', 'landlordA').firestore(), 'securityDeposits', 'leaseA1'))
+    );
+  });
+
+  it('denies unrelated users access to deposit records', async () => {
+    await assertFails(
+      getDoc(doc(getContext('tenant', 'tenantB').firestore(), 'securityDeposits', 'leaseA1'))
+    );
+    await assertFails(
+      getDoc(doc(getContext('landlord', 'landlordB').firestore(), 'securityDeposits', 'leaseA1'))
+    );
+  });
+
+  it('scopes immutable deposit audit events to the linked attempt owner', async () => {
+    await assertSucceeds(
+      getDoc(doc(
+        getContext('tenant', 'tenantA').firestore(),
+        'securityDepositAttempts',
+        'depositAttemptA1',
+        'events',
+        'submitted'
+      ))
+    );
+    await assertSucceeds(
+      getDoc(doc(
+        getContext('landlord', 'landlordA').firestore(),
+        'securityDepositAttempts',
+        'depositAttemptA1',
+        'events',
+        'submitted'
+      ))
+    );
+    await assertFails(
+      getDoc(doc(
+        getContext('tenant', 'tenantB').firestore(),
+        'securityDepositAttempts',
+        'depositAttemptA1',
+        'events',
+        'submitted'
+      ))
+    );
+    await assertFails(
+      getDoc(doc(
+        getContext('tenant', 'tenantA').firestore(),
+        'securityDepositUtrClaims',
+        'claimA1'
+      ))
+    );
+  });
+
+  it('keeps deposit and audit writes server-only', async () => {
+    const tenantDb = getContext('tenant', 'tenantA').firestore();
+    const landlordDb = getContext('landlord', 'landlordA').firestore();
+    await assertFails(
+      updateDoc(doc(tenantDb, 'securityDeposits', 'leaseA1'), {
+        amountVerifiedPaise: 100000,
+        status: 'received'
+      })
+    );
+    await assertFails(
+      setDoc(doc(tenantDb, 'securityDepositAttempts', 'forged'), {
+        tenantId: 'tenantA',
+        landlordId: 'landlordA',
+        status: 'verified',
+        amountPaise: 75000
+      })
+    );
+    await assertFails(
+      updateDoc(doc(landlordDb, 'securityDepositAttempts', 'depositAttemptA1'), {
+        status: 'verified'
+      })
+    );
+    await assertFails(
+      setDoc(doc(landlordDb, 'securityDepositAttempts', 'depositAttemptA1', 'events', 'forged'), {
+        actorId: 'landlordA',
+        type: 'verified',
+        at: Timestamp.now()
+      })
+    );
+  });
+
+  it('allows only tenant- and landlord-scoped attempt queries', async () => {
+    const tenantDb = getContext('tenant', 'tenantA').firestore();
+    const landlordDb = getContext('landlord', 'landlordA').firestore();
+    await assertSucceeds(
+      getDocs(query(
+        collection(tenantDb, 'securityDepositAttempts'),
+        where('tenantId', '==', 'tenantA'),
+        where('leaseId', '==', 'leaseA1'),
+        orderBy('submittedAt', 'desc')
+      ))
+    );
+    await assertSucceeds(
+      getDocs(query(
+        collection(landlordDb, 'securityDepositAttempts'),
+        where('landlordId', '==', 'landlordA'),
+        where('status', '==', 'pending_verification'),
+        orderBy('submittedAt')
+      ))
+    );
+    await assertFails(
+      getDocs(collection(tenantDb, 'securityDepositAttempts'))
+    );
   });
 });
 

@@ -58,14 +58,24 @@ const paymentCollection = "payments";
 const intentCollection = "paymentUploadIntents";
 const cleanupCollection = "paymentProofCleanupOutbox";
 
-interface UploadTokenPayload {
+export interface UploadTokenPayload {
   uid: string;
   intentId: string;
   expiresAt: number;
+  format?: string;
+  expectedBytes?: number;
 }
 
 export interface PreparePaymentUploadInput {
   rentChargeId: string;
+  idempotencyKey: string;
+  recipientNameConfirmed: true;
+  format: string;
+  bytes: number;
+}
+
+export interface PrepareSecurityDepositUploadInput {
+  leaseId: string;
   idempotencyKey: string;
   recipientNameConfirmed: true;
   format: string;
@@ -147,6 +157,18 @@ export interface PaymentUploadService {
     uploadPermissionExpiresAt: number;
     intentExpiresAt: number;
   }>;
+  prepareSecurityDeposit(
+    uid: string | undefined,
+    role: unknown,
+    input: unknown,
+  ): Promise<{
+    success: true;
+    uploadIntentId: string;
+    uploadUrl: string;
+    uploadToken: string;
+    uploadPermissionExpiresAt: number;
+    intentExpiresAt: number;
+  }>;
   create(
     uid: string | undefined,
     role: unknown,
@@ -193,6 +215,24 @@ interface PaymentUploadHttpResponse {
  */
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Extracts a stable network error code without retaining error message data.
+ * @param {unknown} error Fetch error or nested cause
+ * @return {string|undefined} Safe network error code
+ */
+function networkErrorCode(error: unknown): string | undefined {
+  let current = error;
+  for (let depth = 0; depth < 3; depth += 1) {
+    if (!isRecord(current)) return undefined;
+    const code = current.code;
+    if (typeof code === "string" && /^[A-Z0-9_]{1,40}$/.test(code)) {
+      return code;
+    }
+    current = current.cause;
+  }
+  return undefined;
 }
 
 /**
@@ -305,7 +345,7 @@ function isStructurallyValidJpeg(bytes: Buffer): boolean {
  * @param {Buffer} bytes Candidate image data
  * @return {?string} Detected format, or null when unsupported or malformed
  */
-function identifyImageFormat(bytes: Buffer): string | null {
+export function identifyImageFormat(bytes: Buffer): string | null {
   if (bytes.length < 12) return null;
 
   if (isStructurallyValidJpeg(bytes)) {
@@ -412,7 +452,7 @@ function tokenKey(secret: string): Buffer {
  * @param {string} secret Secret Manager value
  * @return {string} Opaque base64url token
  */
-function encryptUploadToken(
+export function encryptUploadToken(
   payload: UploadTokenPayload,
   secret: string,
 ): string {
@@ -433,7 +473,7 @@ function encryptUploadToken(
  * @param {string} secret Secret Manager value
  * @return {?UploadTokenPayload} Verified claims, or null for invalid tokens
  */
-function decryptUploadToken(
+export function decryptUploadToken(
   token: string | undefined,
   secret: string,
 ): UploadTokenPayload | null {
@@ -457,7 +497,12 @@ function decryptUploadToken(
       typeof payload.uid !== "string" ||
       typeof payload.intentId !== "string" ||
       typeof payload.expiresAt !== "number" ||
-      !Number.isSafeInteger(payload.expiresAt)
+      !Number.isSafeInteger(payload.expiresAt) ||
+      ("format" in payload && typeof payload.format !== "string") ||
+      ("expectedBytes" in payload &&
+        (typeof payload.expectedBytes !== "number" ||
+          !Number.isSafeInteger(payload.expectedBytes) ||
+          payload.expectedBytes < 1))
     ) {
       return null;
     }
@@ -465,6 +510,10 @@ function decryptUploadToken(
       uid: payload.uid,
       intentId: payload.intentId,
       expiresAt: payload.expiresAt,
+      ...(typeof payload.format === "string" && {format: payload.format}),
+      ...(typeof payload.expectedBytes === "number" && {
+        expectedBytes: payload.expectedBytes,
+      }),
     };
   } catch {
     return null;
@@ -544,6 +593,79 @@ function validateInput(
     uid,
     rentChargeId: rentChargeId.trim(),
     key: rawKey.toLowerCase(),
+    format,
+    bytes,
+  };
+}
+
+function validateSecurityDepositUploadInput(
+  uid: string | undefined,
+  role: unknown,
+  input: unknown,
+): {
+  uid: string;
+  leaseId: string;
+  key: string;
+  format: string;
+  bytes: number;
+} {
+  if (!uid) {
+    throw new HttpsError("unauthenticated", "User must be authenticated.");
+  }
+  if (role !== "tenant") {
+    throw new HttpsError(
+      "permission-denied",
+      "Only tenants can upload security-deposit proof.",
+    );
+  }
+  if (!isRecord(input)) {
+    throw new HttpsError(
+      "invalid-argument",
+      "A valid security-deposit upload request is required.",
+    );
+  }
+  const {leaseId, idempotencyKey, recipientNameConfirmed, bytes} = input;
+  const format = normalizeFormat(input.format);
+  if (
+    typeof leaseId !== "string" ||
+    leaseId.trim().length === 0 ||
+    leaseId.includes("/")
+  ) {
+    throw new HttpsError("invalid-argument", "leaseId is required.");
+  }
+  if (typeof idempotencyKey !== "string" || !uuidPattern.test(idempotencyKey)) {
+    throw new HttpsError(
+      "invalid-argument",
+      "A valid UUID idempotency key is required.",
+    );
+  }
+  if (recipientNameConfirmed !== true) {
+    throw new HttpsError(
+      "failed-precondition",
+      "Confirm the recipient name before preparing the upload.",
+    );
+  }
+  if (!format) {
+    throw new HttpsError(
+      "invalid-argument",
+      "Proof must be a JPG, JPEG, PNG, or WebP image.",
+    );
+  }
+  if (
+    typeof bytes !== "number" ||
+    !Number.isSafeInteger(bytes) ||
+    bytes < 1 ||
+    bytes > paymentProofMaxBytes
+  ) {
+    throw new HttpsError(
+      "invalid-argument",
+      "Proof size must be between 1 and 5,000,000 bytes.",
+    );
+  }
+  return {
+    uid,
+    leaseId: leaseId.trim(),
+    key: idempotencyKey.toLowerCase(),
     format,
     bytes,
   };
@@ -1033,6 +1155,179 @@ export function createPaymentUploadService(
       uploadIntentId: intentId,
       uploadUrl: options.uploadUrl,
       uploadToken,
+      uploadPermissionExpiresAt: result.permissionExpiry,
+      intentExpiresAt: result.intentExpiry,
+    };
+  }
+
+  async function prepareSecurityDeposit(
+    uid: string | undefined,
+    role: unknown,
+    input: unknown,
+  ): Promise<{
+    success: true;
+    uploadIntentId: string;
+    uploadUrl: string;
+    uploadToken: string;
+    uploadPermissionExpiresAt: number;
+    intentExpiresAt: number;
+  }> {
+    if (!tokenSecret) {
+      throw new Error("PAYMENT_UPLOAD_TOKEN_SECRET is not configured.");
+    }
+    if (!options.uploadUrl) {
+      throw new Error("Payment proof upload endpoint URL is not configured.");
+    }
+    const validated = validateSecurityDepositUploadInput(uid, role, input);
+    const intentId = paymentIntentId(
+      `security-deposit:${validated.leaseId}:${validated.key}`,
+    );
+    const intentRef = db.collection(intentCollection).doc(intentId);
+    const leaseRef = db.collection("leases").doc(validated.leaseId);
+    const depositRef = db.collection("securityDeposits").doc(validated.leaseId);
+    const userRef = db.collection("users").doc(validated.uid);
+    const currentTime = now();
+    const intentExpiryMs = currentTime + paymentUploadIntentMs;
+
+    const result = await db.runTransaction(async (transaction) => {
+      const [leaseSnapshot, depositSnapshot, userSnapshot, intentSnapshot] =
+        await Promise.all([
+          transaction.get(leaseRef),
+          transaction.get(depositRef),
+          transaction.get(userRef),
+          transaction.get(intentRef),
+        ]);
+      if (!leaseSnapshot.exists || !depositSnapshot.exists) {
+        throw new HttpsError("not-found", "Security deposit not found.");
+      }
+      if (!userSnapshot.exists || userSnapshot.get("role") !== "tenant") {
+        throw new HttpsError(
+          "permission-denied",
+          "Only the lease's tenant can submit deposit proof.",
+        );
+      }
+      const lease = leaseSnapshot.data()!;
+      const deposit = depositSnapshot.data()!;
+      if (
+        lease.status !== "active" ||
+        lease.tenantId !== validated.uid ||
+        userSnapshot.get("activeLeaseId") !== validated.leaseId ||
+        deposit.leaseId !== validated.leaseId ||
+        deposit.tenantId !== validated.uid ||
+        deposit.landlordId !== lease.landlordId ||
+        deposit.propertyId !== lease.propertyId ||
+        deposit.unitId !== lease.unitId
+      ) {
+        throw new HttpsError(
+          "permission-denied",
+          "Only the tenant's own active lease can submit deposit proof.",
+        );
+      }
+      if (
+        !Number.isSafeInteger(deposit.amountRequiredPaise) ||
+        deposit.amountRequiredPaise <= 0 ||
+        !Number.isSafeInteger(deposit.amountVerifiedPaise) ||
+        deposit.amountVerifiedPaise < 0 ||
+        deposit.amountVerifiedPaise >= deposit.amountRequiredPaise
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "There is no outstanding security deposit amount.",
+        );
+      }
+      if (typeof deposit.pendingAttemptId === "string") {
+        throw new HttpsError(
+          "failed-precondition",
+          "A deposit submission is already awaiting landlord review.",
+        );
+      }
+      const propertyRef = db.collection("properties").doc(
+        String(lease.propertyId),
+      );
+      const propertySnapshot = await transaction.get(propertyRef);
+      if (
+        !propertySnapshot.exists ||
+        propertySnapshot.get("landlordId") !== lease.landlordId ||
+        !isValidUpiConfiguration(propertySnapshot.data()!)
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "The property's UPI payment details are not configured.",
+        );
+      }
+
+      const existing = intentSnapshot.data();
+      if (intentSnapshot.exists) {
+        if (
+          existing?.scope !== "security_deposit" ||
+          existing?.tenantId !== validated.uid ||
+          existing?.leaseId !== validated.leaseId ||
+          existing?.idempotencyKey !== validated.key ||
+          existing?.expectedFormat !== validated.format ||
+          existing?.expectedBytes !== validated.bytes ||
+          existing?.folder !== paymentProofFolder ||
+          existing?.resourceType !== "image" ||
+          existing?.status !== "issued"
+        ) {
+          throw new HttpsError(
+            "already-exists",
+            "The upload key was already used for a different request.",
+          );
+        }
+        const expiry = existing.expiresAt;
+        if (!(expiry instanceof Timestamp) || expiry.toMillis() <= currentTime) {
+          throw new HttpsError(
+            "failed-precondition",
+            "The upload intent expired. Request a new upload intent.",
+          );
+        }
+        const permissionExpiry = Math.min(
+          currentTime + paymentUploadPermissionMs,
+          expiry.toMillis(),
+        );
+        transaction.update(intentRef, {
+          uploadPermissionExpiresAt: Timestamp.fromMillis(permissionExpiry),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        return {permissionExpiry, intentExpiry: expiry.toMillis()};
+      }
+
+      const permissionExpiry = Math.min(
+        currentTime + paymentUploadPermissionMs,
+        intentExpiryMs,
+      );
+      transaction.create(intentRef, {
+        scope: "security_deposit",
+        tenantId: validated.uid,
+        leaseId: validated.leaseId,
+        securityDepositId: validated.leaseId,
+        landlordId: lease.landlordId,
+        propertyId: lease.propertyId,
+        unitId: lease.unitId,
+        idempotencyKey: validated.key,
+        publicId: randomUUID(),
+        folder: paymentProofFolder,
+        resourceType: "image",
+        expectedFormat: validated.format,
+        expectedBytes: validated.bytes,
+        status: "issued",
+        uploadPermissionExpiresAt: Timestamp.fromMillis(permissionExpiry),
+        expiresAt: Timestamp.fromMillis(intentExpiryMs),
+        createdAt: Timestamp.fromMillis(currentTime),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      return {permissionExpiry, intentExpiry: intentExpiryMs};
+    });
+
+    return {
+      success: true,
+      uploadIntentId: intentId,
+      uploadUrl: options.uploadUrl,
+      uploadToken: encryptUploadToken({
+        uid: validated.uid,
+        intentId,
+        expiresAt: result.permissionExpiry,
+      }, tokenSecret),
       uploadPermissionExpiresAt: result.permissionExpiry,
       intentExpiresAt: result.intentExpiry,
     };
@@ -2086,7 +2381,27 @@ export function createPaymentUploadService(
         }
       });
       if (error instanceof Error && "status" in error) throw error;
-      throw uploadError(502, "Cloudinary could not store the proof image.");
+      const diagnostics: {
+        cloudinaryStatus?: number;
+        networkCode?: string;
+      } = {};
+      if (isRecord(error)) {
+        const status = error.cloudinaryStatus;
+        if (
+          typeof status === "number" &&
+          Number.isInteger(status) &&
+          status >= 100 &&
+          status <= 599
+        ) {
+          diagnostics.cloudinaryStatus = status;
+        }
+      }
+      const code = networkErrorCode(error);
+      if (code) diagnostics.networkCode = code;
+      throw Object.assign(
+        uploadError(502, "Cloudinary could not store the proof image."),
+        diagnostics,
+      );
     }
     const createdAtMs = Date.parse(asset.createdAt);
     if (
@@ -2700,7 +3015,14 @@ export function createPaymentUploadService(
     }
   }
 
-  return {prepare, create, verify, upload, recoverCleanup};
+  return {
+    prepare,
+    prepareSecurityDeposit,
+    create,
+    verify,
+    upload,
+    recoverCleanup,
+  };
 }
 
 /**
@@ -2735,8 +3057,9 @@ export function createCloudinaryGateway(options: {
     try {
       parsed = JSON.parse(text);
     } catch {
-      throw new Error(
-        `Cloudinary returned an invalid response (${response.status}).`,
+      throw Object.assign(
+        new Error("Cloudinary returned an invalid response."),
+        {cloudinaryStatus: response.status},
       );
     }
     if (!response.ok || !isRecord(parsed)) {
@@ -2746,7 +3069,9 @@ export function createCloudinaryGateway(options: {
         typeof parsed.error.message === "string" ?
           parsed.error.message :
           `Cloudinary request failed (${response.status}).`;
-      throw new Error(message);
+      throw Object.assign(new Error(message), {
+        cloudinaryStatus: response.status,
+      });
     }
     return parsed;
   }

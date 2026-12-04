@@ -24,6 +24,7 @@ import {
   deviceTokenDocumentId,
   expandNotificationDeliveries,
   recoverNotificationDeliveries as recoverNotificationDeliveryTasks,
+  resolveRentChargeLifecycleStatus,
   run1stTenantNotifications,
   run25thLandlordReminder,
 } from "./billing_notifications";
@@ -33,8 +34,14 @@ import {
   createPaymentUploadService,
   type CreateUpiPaymentInput,
   type PreparePaymentUploadInput,
+  type PrepareSecurityDepositUploadInput,
   type VerifyUpiPaymentInput,
 } from "./payment_upload";
+import {
+  createPropertyQrUploadHttpHandler,
+  createPropertyQrUploadService,
+} from "./property_qr_upload";
+import {createSecurityDepositService} from "./security_deposit";
 import {
   addReportExpenseAuditEvent,
   assertNoDuplicateVerifiedPayments,
@@ -42,6 +49,7 @@ import {
   calculateBillBalanceTotals,
   calculateExpenseTotals,
   calculatePaymentTotals,
+  calculateSecurityDepositTotals,
   createReportExpenseAuditHistory,
   FinancialReportDataError,
   getIstMonthBounds,
@@ -50,6 +58,7 @@ import {
   type ReportExpense,
   type ReportExpenseAuditEvent,
   type ReportPayment,
+  type ReportSecurityDepositAttempt,
 } from "./financial_reporting";
 import {
   createFinancialRevisionGuard,
@@ -78,25 +87,58 @@ const functionsRegion = "us-central1";
  * @return {string} HTTPS production URL or local emulator URL
  */
 function paymentProofUploadUrl(
-  request: CallableRequest<PreparePaymentUploadInput>,
+  request: CallableRequest<
+    PreparePaymentUploadInput | PrepareSecurityDepositUploadInput
+  >,
 ): string {
   const projectId = getApps()[0]?.options.projectId;
   if (typeof projectId !== "string" || projectId.length === 0) {
     throw new Error("Firebase project ID is unavailable.");
   }
   if (process.env.FUNCTIONS_EMULATOR === "true") {
-    const origin = `${request.rawRequest.protocol}://${request.rawRequest.get("host")}`;
-    const requestUrl = new URL(request.rawRequest.originalUrl, origin);
-    if (!requestUrl.pathname.endsWith("/preparePaymentProofUpload")) {
-      throw new Error("Callable upload preparation URL is invalid.");
+    const protocol = request.rawRequest.protocol;
+    const host = request.rawRequest.get("host");
+    if (
+      (protocol !== "http" && protocol !== "https") ||
+      typeof host !== "string" ||
+      host.length === 0
+    ) {
+      throw new Error("Functions emulator request origin is unavailable.");
     }
-    requestUrl.pathname = requestUrl.pathname.replace(
-      /preparePaymentProofUpload$/,
-      "uploadPaymentProof",
-    );
-    return requestUrl.toString();
+    return new URL(
+      `/${projectId}/${functionsRegion}/uploadPaymentProof`,
+      `${protocol}://${host}`,
+    ).toString();
   }
   return `https://${functionsRegion}-${projectId}.cloudfunctions.net/uploadPaymentProof`;
+}
+
+/**
+ * Returns the fixed upload endpoint URL for the active project or emulator.
+ * @param {CallableRequest} request Authenticated callable request
+ * @return {string} HTTPS production URL or local emulator URL
+ */
+function propertyQrImageUploadUrl(request: CallableRequest): string {
+  const projectId = getApps()[0]?.options.projectId;
+  if (typeof projectId !== "string" || projectId.length === 0) {
+    throw new Error("Firebase project ID is unavailable.");
+  }
+  if (process.env.FUNCTIONS_EMULATOR === "true") {
+    const protocol = request.rawRequest.protocol;
+    const host = request.rawRequest.get("host");
+    if (
+      (protocol !== "http" && protocol !== "https") ||
+      typeof host !== "string" ||
+      host.length === 0
+    ) {
+      throw new Error("Functions emulator request origin is unavailable.");
+    }
+    return new URL(
+      `/${projectId}/${functionsRegion}/uploadPropertyQrImage`,
+      `${protocol}://${host}`,
+    ).toString();
+  }
+  return `https://${functionsRegion}-${projectId}.cloudfunctions.net/uploadPropertyQrImage`;
 }
 
 type UserRole = "landlord" | "tenant";
@@ -364,6 +406,7 @@ interface AcceptJoinRequestInput {
   joinRequestId: string;
   unitId: string;
   joiningDate?: string;
+  securityDepositRequiredPaise: number;
 }
 
 /**
@@ -378,12 +421,27 @@ export const acceptJoinRequest = onCall<AcceptJoinRequestInput>(
     requireRole(request.auth.token.role, "landlord");
     const uid = request.auth.uid;
 
-    const {joinRequestId, unitId, joiningDate} = request.data || {};
+    const {
+      joinRequestId,
+      unitId,
+      joiningDate,
+      securityDepositRequiredPaise,
+    } = request.data || {};
     if (!joinRequestId || typeof joinRequestId !== "string") {
       throw new HttpsError("invalid-argument", "joinRequestId is required.");
     }
     if (!unitId || typeof unitId !== "string") {
       throw new HttpsError("invalid-argument", "unitId is required.");
+    }
+    if (
+      typeof securityDepositRequiredPaise !== "number" ||
+      !Number.isSafeInteger(securityDepositRequiredPaise) ||
+      securityDepositRequiredPaise < 0
+    ) {
+      throw new HttpsError(
+        "invalid-argument",
+        "securityDepositRequiredPaise must be a non-negative integer in paise.",
+      );
     }
 
     let resolvedJoiningDate = new Date().toISOString().split("T")[0];
@@ -469,6 +527,7 @@ export const acceptJoinRequest = onCall<AcceptJoinRequestInput>(
 
       // Step 2: Create lease
       const newLeaseRef = db.collection("leases").doc();
+      const depositRef = db.collection("securityDeposits").doc(newLeaseRef.id);
       const tenantData = tenantDoc.data();
       transaction.set(newLeaseRef, {
         tenantId,
@@ -482,6 +541,21 @@ export const acceptJoinRequest = onCall<AcceptJoinRequestInput>(
         joiningDate: resolvedJoiningDate,
         currentBaseRent: unitData.baseRent || 0,
         status: "active",
+        createdAt: now,
+        updatedAt: now,
+      });
+      transaction.create(depositRef, {
+        leaseId: newLeaseRef.id,
+        tenantId,
+        landlordId: uid,
+        propertyId,
+        unitId: unitId.trim(),
+        tenantName: tenantData?.fullName || "",
+        propertyName: requestData.propertyName || "",
+        roomNumber: unitData.roomNumber || "",
+        amountRequiredPaise: securityDepositRequiredPaise,
+        amountVerifiedPaise: 0,
+        status: securityDepositRequiredPaise === 0 ? "not_required" : "unpaid",
         createdAt: now,
         updatedAt: now,
       });
@@ -1178,6 +1252,10 @@ export const finalizeRentCharge = onCall<FinalizeRentChargeInput>(
       }
 
       const now = FieldValue.serverTimestamp();
+      const lifecycleStatus = resolveRentChargeLifecycleStatus(
+        dueDate,
+        new Date().toISOString().slice(0, 10),
+      );
       incrementPropertyFinancialRevision(
         transaction,
         db.collection("properties").doc(propertyId),
@@ -1185,7 +1263,7 @@ export const finalizeRentCharge = onCall<FinalizeRentChargeInput>(
         propertyId
       );
       transaction.update(rentChargeRef, {
-        status: "finalized",
+        status: lifecycleStatus,
         finalizedAt: now,
         finalizedBy: uid,
         dueDate,
@@ -2364,6 +2442,116 @@ export const preparePaymentProofUpload = onCall<PreparePaymentUploadInput>(
   },
 );
 
+export const prepareSecurityDepositProofUpload =
+  onCall<PrepareSecurityDepositUploadInput>(
+    {secrets: [paymentUploadTokenSecret]},
+    async (request) => {
+      if (!request.auth) {
+        throw new HttpsError("unauthenticated", "User must be authenticated.");
+      }
+      requireRole(request.auth.token.role, "tenant");
+      const service = createPaymentUploadService({
+        db,
+        uploadUrl: paymentProofUploadUrl(request),
+        tokenSecret: paymentUploadTokenSecret.value(),
+      });
+      return service.prepareSecurityDeposit(
+        request.auth.uid,
+        request.auth.token.role,
+        request.data,
+      );
+    },
+  );
+
+export const preparePropertyQrImageUpload = onCall(
+  {secrets: [paymentUploadTokenSecret]},
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "User must be authenticated.");
+    }
+    requireRole(request.auth.token.role, "landlord");
+    const service = createPropertyQrUploadService({
+      db,
+      tokenSecret: paymentUploadTokenSecret.value(),
+      uploadUrl: propertyQrImageUploadUrl(request),
+    });
+    return service.prepare(
+      request.auth.uid,
+      request.auth.token.role,
+      request.data,
+    );
+  },
+);
+
+export const uploadPropertyQrImage = onRequest(
+  {
+    secrets: [
+      cloudinaryCloudName,
+      cloudinaryApiKey,
+      cloudinaryApiSecret,
+      paymentUploadTokenSecret,
+    ],
+    timeoutSeconds: 120,
+    memory: "512MiB",
+  },
+  async (request, response) => {
+    await createPropertyQrUploadHttpHandler(
+      () =>
+        createPropertyQrUploadService({
+          db,
+          tokenSecret: paymentUploadTokenSecret.value(),
+          cloudName: cloudinaryCloudName.value(),
+          cloudinary: createCloudinaryGateway({
+            cloudName: cloudinaryCloudName.value(),
+            apiKey: cloudinaryApiKey.value(),
+            apiSecret: cloudinaryApiSecret.value(),
+          }),
+        }),
+      (error) => logger.error("Property QR image upload failed.", error),
+    )(request, response);
+  },
+);
+
+export const submitSecurityDepositPayment = onCall(
+  {
+    secrets: [cloudinaryCloudName, cloudinaryApiKey, cloudinaryApiSecret],
+  },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "User must be authenticated.");
+    }
+    requireRole(request.auth.token.role, "tenant");
+    const service = createSecurityDepositService({
+      db,
+      cloudinary: createCloudinaryGateway({
+        cloudName: cloudinaryCloudName.value(),
+        apiKey: cloudinaryApiKey.value(),
+        apiSecret: cloudinaryApiSecret.value(),
+      }),
+    });
+    return service.submit(
+      request.auth.uid,
+      request.auth.token.role,
+      request.data,
+    );
+  },
+);
+
+export const reviewSecurityDepositPayment = onCall(
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "User must be authenticated.");
+    }
+    requireRole(request.auth.token.role, "landlord");
+    const service = createSecurityDepositService({db});
+    return service.review(
+      request.auth.uid,
+      request.auth.token.role,
+      request.data,
+    );
+  },
+);
+
 export const createUpiPayment = onCall<CreateUpiPaymentInput>(
   {
     secrets: [cloudinaryCloudName, cloudinaryApiKey, cloudinaryApiSecret],
@@ -2529,9 +2717,14 @@ interface FinancialReportCursors extends FinancialReportCursorContext {
   bills: string | null;
   payments: PaymentReportCursor | null;
   expenses: string | null;
+  depositAttempts: PaymentReportCursor | null;
 }
 
-type FinancialReportStream = "bills" | "payments" | "expenses";
+type FinancialReportStream =
+  | "bills"
+  | "payments"
+  | "expenses"
+  | "depositAttempts";
 
 interface FinancialReportCursorContext {
   financialRevision: number;
@@ -2569,7 +2762,7 @@ interface FinancialReportInput {
 const defaultFinancialReportPageSize = 5;
 const maxFinancialReportPageSize = 10;
 const expenseAuditEventPageSize = 100;
-const financialReportCursorVersion = 3;
+const financialReportCursorVersion = 4;
 const financialReportCursorLifetimeSeconds = 30 * 60;
 const maxFinancialReportCursorLength = 4096;
 
@@ -2682,7 +2875,7 @@ function decodeFinancialReportCursor(
 ): DecodedFinancialReportCursor<string>;
 function decodeFinancialReportCursor(
   value: unknown,
-  expectedStream: "payments",
+  expectedStream: "payments" | "depositAttempts",
   uid: string,
   propertyId: string,
   month: string,
@@ -2883,8 +3076,8 @@ function parseFinancialReportCursors(
   if (value === undefined) return null;
   if (
     !isRecord(value) ||
-    Object.keys(value).length !== 3 ||
-    !["bills", "payments", "expenses"].every((field) =>
+    Object.keys(value).length !== 4 ||
+    !["bills", "payments", "expenses", "depositAttempts"].every((field) =>
       Object.prototype.hasOwnProperty.call(value, field)
     )
   ) {
@@ -2917,7 +3110,16 @@ function parseFinancialReportCursors(
       month,
       key
     );
-  const presentCursors = [bills, payments, expenses].filter(
+  const depositAttempts = value.depositAttempts === null ? null :
+    decodeFinancialReportCursor(
+      value.depositAttempts,
+      "depositAttempts",
+      uid,
+      propertyId,
+      month,
+      key
+    );
+  const presentCursors = [bills, payments, expenses, depositAttempts].filter(
     (cursor) => cursor !== null
   );
   if (presentCursors.length === 0) {
@@ -2943,6 +3145,7 @@ function parseFinancialReportCursors(
     bills: bills?.position ?? null,
     payments: payments?.position ?? null,
     expenses: expenses?.position ?? null,
+    depositAttempts: depositAttempts?.position ?? null,
   };
 }
 
@@ -3022,6 +3225,32 @@ async function validateFinancialReportCursorReferences(
         invalidReportCursor(
           "The payment cursor document is missing or mismatched."
         );
+      }
+      if (cursors.depositAttempts !== null) {
+        const depositCursor = cursors.depositAttempts;
+        checks.push((async () => {
+          const attempt = await db.collection("securityDepositAttempts")
+            .doc(depositCursor.id)
+            .get();
+          const submittedAt = attempt.get("submittedAt");
+          const cursorTimestamp = new Timestamp(
+            depositCursor.seconds,
+            depositCursor.nanoseconds
+          );
+          if (
+            !attempt.exists ||
+            attempt.get("propertyId") !== propertyId ||
+            attempt.get("landlordId") !== landlordId ||
+            !(submittedAt instanceof Timestamp) ||
+            !submittedAt.isEqual(cursorTimestamp) ||
+            submittedAt.toMillis() < start.toMillis() ||
+            submittedAt.toMillis() >= end.toMillis()
+          ) {
+            invalidReportCursor(
+              "The security-deposit cursor document is missing or mismatched."
+            );
+          }
+        })());
       }
     })());
   }
@@ -3187,6 +3416,56 @@ function parseReportPayment(
     ),
     amountDue,
     totalPaid,
+    submittedAt: data.submittedAt.toDate(),
+  };
+}
+
+function parseReportSecurityDepositAttempt(
+  documentId: string,
+  data: Record<string, unknown>,
+  propertyId: string,
+  landlordId: string
+): ReportSecurityDepositAttempt {
+  if (data.propertyId !== propertyId || data.landlordId !== landlordId) {
+    throw new HttpsError(
+      "failed-precondition",
+      `Security-deposit attempt ${documentId} has inconsistent ownership data.`
+    );
+  }
+  const status = reportString(
+    data.status,
+    `Security-deposit attempt ${documentId} status`,
+    "failed-precondition"
+  );
+  if (!["pending_verification", "verified", "rejected"].includes(status)) {
+    throw new HttpsError(
+      "failed-precondition",
+      `Security-deposit attempt ${documentId} has an invalid status.`
+    );
+  }
+  if (!(data.submittedAt instanceof Timestamp)) {
+    throw new HttpsError(
+      "failed-precondition",
+      `Security-deposit attempt ${documentId} submittedAt is invalid.`
+    );
+  }
+  reportString(
+    data.leaseId,
+    `Security-deposit attempt ${documentId} leaseId`,
+    "failed-precondition"
+  );
+  reportString(
+    data.tenantId,
+    `Security-deposit attempt ${documentId} tenantId`,
+    "failed-precondition"
+  );
+  return {
+    id: documentId,
+    status,
+    amountPaise: reportPaise(
+      data.amountPaise,
+      `Security-deposit attempt ${documentId} amountPaise`
+    ),
     submittedAt: data.submittedAt.toDate(),
   };
 }
@@ -3736,6 +4015,8 @@ export const getPropertyFinancialReport = onCall<FinancialReportInput>(
     const readBills = cursors === null || cursors.bills !== null;
     const readPayments = cursors === null || cursors.payments !== null;
     const readExpenses = cursors === null || cursors.expenses !== null;
+    const readDepositAttempts =
+      cursors === null || cursors.depositAttempts !== null;
 
     let billQuery = db.collection("rentCharges")
       .where("propertyId", "==", propertyId)
@@ -3769,16 +4050,43 @@ export const getPropertyFinancialReport = onCall<FinancialReportInput>(
       expenseQuery = expenseQuery.startAfter(cursors.expenses);
     }
 
-    const [billSnapshot, paymentSnapshot, expenseSnapshot] = await Promise.all([
+    let depositAttemptQuery = db.collection("securityDepositAttempts")
+      .where("propertyId", "==", propertyId)
+      .where("landlordId", "==", uid)
+      .where("submittedAt", ">=", start)
+      .where("submittedAt", "<", end)
+      .orderBy("submittedAt", "asc")
+      .orderBy(FieldPath.documentId(), "asc");
+    if (cursors?.depositAttempts) {
+      depositAttemptQuery = depositAttemptQuery.startAfter(
+        new Timestamp(
+          cursors.depositAttempts.seconds,
+          cursors.depositAttempts.nanoseconds
+        ),
+        cursors.depositAttempts.id
+      );
+    }
+
+    const [
+      billSnapshot,
+      paymentSnapshot,
+      expenseSnapshot,
+      depositAttemptSnapshot,
+    ] = await Promise.all([
       readBills ? billQuery.limit(pageSize + 1).get() : Promise.resolve(null),
       readPayments ?
         paymentQuery.limit(pageSize + 1).get() : Promise.resolve(null),
       readExpenses ?
         expenseQuery.limit(pageSize + 1).get() : Promise.resolve(null),
+      readDepositAttempts ?
+        depositAttemptQuery.limit(pageSize + 1).get() :
+        Promise.resolve(null),
     ]);
     const billDocuments = billSnapshot?.docs.slice(0, pageSize) ?? [];
     const paymentDocuments = paymentSnapshot?.docs.slice(0, pageSize) ?? [];
     const expenseDocuments = expenseSnapshot?.docs.slice(0, pageSize) ?? [];
+    const depositAttemptDocuments =
+      depositAttemptSnapshot?.docs.slice(0, pageSize) ?? [];
     const bills = billDocuments.map((document) =>
       parseReportBill(document.id, document.data(), propertyId, uid)
     );
@@ -3855,6 +4163,14 @@ export const getPropertyFinancialReport = onCall<FinancialReportInput>(
         );
       }
     ));
+    const reportSecurityDepositAttempts = depositAttemptDocuments.map(
+      (document) => parseReportSecurityDepositAttempt(
+        document.id,
+        document.data(),
+        propertyId,
+        uid
+      )
+    );
 
     const paymentsByBillId = new Map<string, ReportPayment[]>();
     const reportableBills = bills.filter((bill) => bill.status !== "draft");
@@ -3913,12 +4229,20 @@ export const getPropertyFinancialReport = onCall<FinancialReportInput>(
     const expenseTotals = translateFinancialReportDataError(() =>
       calculateExpenseTotals(reportExpenses)
     );
+    const securityDepositTotals = translateFinancialReportDataError(() =>
+      calculateSecurityDepositTotals(reportSecurityDepositAttempts)
+    );
 
     const hasMoreBills = (billSnapshot?.size ?? 0) > pageSize;
     const hasMorePayments = (paymentSnapshot?.size ?? 0) > pageSize;
     const hasMoreExpenses = (expenseSnapshot?.size ?? 0) > pageSize;
+    const hasMoreDepositAttempts =
+      (depositAttemptSnapshot?.size ?? 0) > pageSize;
     const lastPayment = paymentDocuments[paymentDocuments.length - 1];
     const lastPaymentData = lastPayment?.data();
+    const lastDepositAttempt =
+      depositAttemptDocuments[depositAttemptDocuments.length - 1];
+    const lastDepositAttemptData = lastDepositAttempt?.data();
     if (
       hasMorePayments &&
       !(lastPaymentData?.submittedAt instanceof Timestamp)
@@ -3926,6 +4250,16 @@ export const getPropertyFinancialReport = onCall<FinancialReportInput>(
       throw new HttpsError(
         "failed-precondition",
         "The last payment on the report page has an invalid submittedAt."
+      );
+    }
+    if (
+      hasMoreDepositAttempts &&
+      !(lastDepositAttemptData?.submittedAt instanceof Timestamp)
+    ) {
+      throw new HttpsError(
+        "failed-precondition",
+        "The last security-deposit attempt on the report page has an invalid " +
+          "submittedAt."
       );
     }
     const issuedAt = Math.floor(Date.now() / 1000);
@@ -3974,6 +4308,25 @@ export const getPropertyFinancialReport = onCall<FinancialReportInput>(
           issuedAt,
           expiresAt,
         }, cursorKey) : null,
+      depositAttempts: hasMoreDepositAttempts &&
+          lastDepositAttempt &&
+          lastDepositAttemptData ?
+        encodeFinancialReportCursor({
+          version: financialReportCursorVersion,
+          uid,
+          propertyId,
+          month,
+          stream: "depositAttempts",
+          position: {
+            seconds: lastDepositAttemptData.submittedAt.seconds,
+            nanoseconds: lastDepositAttemptData.submittedAt.nanoseconds,
+            id: lastDepositAttempt.id,
+          },
+          financialRevision,
+          asOfUtcDate,
+          issuedAt,
+          expiresAt,
+        }, cursorKey) : null,
     };
     const pageKey = createHash("sha256").update(JSON.stringify({
       propertyId,
@@ -3986,6 +4339,9 @@ export const getPropertyFinancialReport = onCall<FinancialReportInput>(
         bills: billDocuments.map((document) => document.id),
         payments: paymentDocuments.map((document) => document.id),
         expenses: expenseDocuments.map((document) => document.id),
+        depositAttempts: depositAttemptDocuments.map(
+          (document) => document.id
+        ),
       },
     })).digest("hex");
     const monthPayments = paymentTotals[month];
@@ -4002,12 +4358,14 @@ export const getPropertyFinancialReport = onCall<FinancialReportInput>(
         outstanding: monthBalances?.outstanding ?? emptyMonthlyTotal(),
         overdue: monthBalances?.overdue ?? emptyMonthlyTotal(),
         expenses: expenseTotals[month] ?? emptyMonthlyTotal(),
+        securityDeposits: securityDepositTotals,
       },
       cursors: nextCursors,
       complete:
         nextCursors.bills === null &&
         nextCursors.payments === null &&
-        nextCursors.expenses === null,
+        nextCursors.expenses === null &&
+        nextCursors.depositAttempts === null,
     };
     await verifyFinancialRevision();
     return response;

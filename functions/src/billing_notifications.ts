@@ -101,12 +101,30 @@ function upcomingBillingMonth(scheduleTime: string): string {
 }
 
 /**
- * Selects the UTC billing month containing a scheduler timestamp.
- * @param {string} scheduleTime Scheduler event timestamp
- * @return {string} Current YYYY-MM billing month
+ * Resolves the backend payable status for a finalized rent charge.
+ * @param {string} dueDate Date-only YYYY-MM-DD due date
+ * @param {string} utcDate Date-only YYYY-MM-DD comparison date
+ * @return {"finalized"|"due"|"overdue"} Authoritative lifecycle status
  */
-function currentBillingMonth(scheduleTime: string): string {
-  return utcMonth(parseScheduleTime(scheduleTime));
+export function resolveRentChargeLifecycleStatus(
+  dueDate: unknown,
+  utcDate: string,
+): "finalized" | "due" | "overdue" {
+  if (typeof dueDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
+    return "finalized";
+  }
+  const parsedDueDate = new Date(`${dueDate}T00:00:00.000Z`);
+  const parsedUtcDate = new Date(`${utcDate}T00:00:00.000Z`);
+  if (
+    !Number.isFinite(parsedDueDate.getTime()) ||
+    !Number.isFinite(parsedUtcDate.getTime()) ||
+    parsedDueDate.toISOString().slice(0, 10) !== dueDate ||
+    parsedUtcDate.toISOString().slice(0, 10) !== utcDate
+  ) {
+    return "finalized";
+  }
+  if (dueDate > utcDate) return "finalized";
+  return dueDate === utcDate ? "due" : "overdue";
 }
 
 /**
@@ -360,40 +378,32 @@ export async function run1stTenantNotifications(
   db: Firestore,
   scheduleTime: string,
 ): Promise<void> {
-  const billingMonth = currentBillingMonth(scheduleTime);
+  const scheduledAt = parseScheduleTime(scheduleTime);
+  const utcDate = scheduledAt.toISOString().slice(0, 10);
   const query = db
     .collection("rentCharges")
-    .where("status", "==", "finalized")
-    .where("billingMonth", "==", billingMonth);
+    .where("status", "==", "finalized");
 
   await forEachPage(query, async (charges) => {
     for (const charge of charges) {
-      const notificationId = stableId("rent_due", charge.id);
       const chargeRef = charge.ref;
-      const notificationRef = db
-        .collection(notificationCollection)
-        .doc(notificationId);
-      const deliveryRef = db.collection(deliveryCollection).doc(notificationId);
 
       await db.runTransaction(async (transaction) => {
-        const [currentCharge, notification, delivery] = await Promise.all([
-          transaction.get(chargeRef),
-          transaction.get(notificationRef),
-          transaction.get(deliveryRef),
-        ]);
+        const currentCharge = await transaction.get(chargeRef);
         if (!currentCharge.exists) return;
 
         const bill = currentCharge.data();
-        if (
-          bill?.status !== "finalized" ||
-          bill.billingMonth !== billingMonth
-        ) {
-          return;
-        }
+        if (bill?.status !== "finalized") return;
+        const nextStatus = resolveRentChargeLifecycleStatus(
+          bill.dueDate,
+          utcDate,
+        );
+        if (nextStatus === "finalized") return;
         if (
           typeof bill.tenantId !== "string" ||
           typeof bill.propertyId !== "string" ||
-          typeof bill.landlordId !== "string"
+          typeof bill.landlordId !== "string" ||
+          typeof bill.billingMonth !== "string"
         ) {
           throw new Error(
             `Rent charge ${charge.id} has incomplete ownership data.`
@@ -416,8 +426,21 @@ export async function run1stTenantNotifications(
           );
         }
 
+        const notificationType =
+          nextStatus === "overdue" ? "overdue_rent" : "rent_due";
+        const notificationId = stableId(notificationType, charge.id);
+        const notificationRef = db
+          .collection(notificationCollection)
+          .doc(notificationId);
+        const deliveryRef = db.collection(deliveryCollection)
+          .doc(notificationId);
+        const [notification, delivery] = await Promise.all([
+          transaction.get(notificationRef),
+          transaction.get(deliveryRef),
+        ]);
+
         transaction.update(chargeRef, {
-          status: "due",
+          status: nextStatus,
           updatedAt: FieldValue.serverTimestamp(),
         });
         if (!notification.exists) {
@@ -426,9 +449,15 @@ export async function run1stTenantNotifications(
             createNotification(
               bill.tenantId,
               "tenant",
-              "rent_due",
-              "Rent bill available",
-              `Your ${billingMonth} rent bill is ${formatPaise(total)}.`,
+              notificationType,
+              nextStatus === "overdue" ?
+                "Rent bill overdue" :
+                "Rent bill available",
+              nextStatus === "overdue" ?
+                `Your ${bill.billingMonth} rent bill is overdue: ` +
+                  `${formatPaise(total)}.` :
+                `Your ${bill.billingMonth} rent bill is ` +
+                  `${formatPaise(total)}.`,
               {type: "rentCharge", id: charge.id},
             ),
           );

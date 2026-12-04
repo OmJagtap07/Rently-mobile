@@ -112,7 +112,9 @@ class FirebaseTenantPaymentSubmissionService
   final PaymentSubmissionCallable? _submitCallable;
 
   String _authenticatedUid() {
-    final uid = _uidProvider?.call() ?? _auth?.currentUser?.uid;
+    final uid =
+        _uidProvider?.call() ??
+        (_auth ?? FirebaseAuth.instance).currentUser?.uid;
     if (uid == null || uid.isEmpty) {
       throw const PaymentAttemptStorageException('User is not authenticated.');
     }

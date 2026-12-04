@@ -3,6 +3,34 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('property UPI validation', () {
+    test(
+      'loads existing UPI payment details without changing their fields',
+      () {
+        final details = PropertyPaymentDetails.fromMap({
+          'upiId': 'owner@bank',
+          'upiQrImageUrl': 'https://images.example.com/old-qr.png',
+          'upiDisplayName': 'Property Owner',
+        });
+
+        expect(details?.upiId, 'owner@bank');
+        expect(details?.upiQrImageUrl, 'https://images.example.com/old-qr.png');
+        expect(details?.upiDisplayName, 'Property Owner');
+      },
+    );
+
+    test(
+      'treats a removed QR image as an incomplete payment configuration',
+      () {
+        expect(
+          PropertyPaymentDetails.fromMap({
+            'upiId': 'owner@bank',
+            'upiDisplayName': 'Property Owner',
+          }),
+          isNull,
+        );
+      },
+    );
+
     test('accepts a supported UPI ID', () {
       expect(validateUpiId('owner.name-1@bank.example'), isNull);
     });

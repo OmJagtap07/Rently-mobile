@@ -1,4 +1,5 @@
 import 'package:app/services/monthly_billing_repository.dart';
+import 'package:app/models/property_address.dart';
 import 'package:app/services/property_service.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_firestore_platform_interface/cloud_firestore_platform_interface.dart'
@@ -62,7 +63,13 @@ void main() {
 
       final propertyId = await service.createProperty(
         name: 'Example Property',
-        address: '1 Example Road',
+        propertyAddress: const PropertyAddress(
+          streetAddress: '1 Example Road',
+          locality: 'Central',
+          city: 'Bengaluru',
+          state: 'Karnataka',
+          pinCode: '560001',
+        ),
         upiId: 'owner@bank',
         upiQrImageUrl: inputUrl,
         upiDisplayName: 'Property Owner',
@@ -70,15 +77,43 @@ void main() {
 
       expect(propertyId, 'generated-id');
       expect(firestore.operations, ['set:properties/generated-id']);
+      final savedProperty =
+          firestore.documentWrites['properties/generated-id']!;
       expect(
-        firestore.documentWrites['properties/generated-id']?['upiQrImageUrl'],
+        savedProperty['address'],
+        '1 Example Road, Central, Bengaluru, Karnataka, 560001',
+      );
+      expect(savedProperty['streetAddress'], '1 Example Road');
+      expect(savedProperty['locality'], 'Central');
+      expect(savedProperty['city'], 'Bengaluru');
+      expect(savedProperty['state'], 'Karnataka');
+      expect(savedProperty['pinCode'], '560001');
+      expect(savedProperty['joinCode'], hasLength(8));
+      expect(
+        savedProperty['upiQrImageUrl'],
         'https://Images.Example.com:8443/qr.png?size=large&format=png#preview',
       );
-      expect(
-        firestore
-            .documentWrites['properties/generated-id']?['financialRevision'],
-        0,
+      expect(savedProperty['financialRevision'], 0);
+    });
+
+    test('rejects invalid structured address before writing', () async {
+      await expectLater(
+        _service().createProperty(
+          name: 'Example Property',
+          propertyAddress: const PropertyAddress(
+            streetAddress: '1 Example Road',
+            locality: 'Central',
+            city: 'Bengaluru',
+            state: 'Karnataka',
+            pinCode: '56001',
+          ),
+          upiId: 'owner@bank',
+          upiQrImageUrl: 'https://images.example.com/qr.png',
+          upiDisplayName: 'Property Owner',
+        ),
+        throwsA(isA<ArgumentError>()),
       );
+      expect(firestore.operations, isEmpty);
     });
   });
 

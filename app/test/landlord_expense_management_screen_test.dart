@@ -273,7 +273,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.byKey(const Key('expense-card-other-property')), findsNothing);
-    expect(find.text('Amount: ₹1250.50'), findsWidgets);
+    expect(find.text('Amount: ₹1,250.50'), findsWidgets);
     expect(repository.watchedPropertyIds, ['property-1']);
   });
 
@@ -495,7 +495,7 @@ void main() {
     expect(find.text('Recorded: 2026-03-06 09:30 UTC'), findsOneWidget);
     await tester.tap(find.byKey(Key('expense-audit-event-$_historyKey')));
     await tester.pumpAndSettle();
-    expect(find.text('amount: ₹1250.50'), findsOneWidget);
-    expect(find.text('amount: ₹1300'), findsOneWidget);
+    expect(find.text('amount: ₹1,250.50'), findsOneWidget);
+    expect(find.text('amount: ₹1,300'), findsOneWidget);
   });
 }

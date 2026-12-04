@@ -167,8 +167,8 @@ void main() {
   });
 
   test('paise formatting and rupee parsing preserve integer paise', () {
-    expect(formatPaise(123450), '₹1234.50');
-    expect(formatPaise(120000), '₹1200');
+    expect(formatPaise(123450), '₹1,234.50');
+    expect(formatPaise(120000), '₹1,200');
     expect(parseRupeesToPaise('1234.5'), 123450);
     expect(parseRupeesToPaise('12.345'), isNull);
   });
@@ -229,7 +229,7 @@ void main() {
       await tester.enterText(find.byKey(const Key('other-amount-1')), '25');
       await tester.pump();
 
-      expect(find.text('₹1644'), findsOneWidget);
+      expect(find.text('₹1,644'), findsOneWidget);
       await tester.ensureVisible(find.byKey(const Key('save-draft')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('save-draft')));
@@ -253,7 +253,7 @@ void main() {
       expect(find.text('Draft'), findsOneWidget);
       expect(find.text('Due date: 2026-11-10'), findsOneWidget);
       expect(find.text('Total'), findsOneWidget);
-      expect(find.text('₹1644'), findsNWidgets(2));
+      expect(find.text('₹1,644'), findsNWidgets(2));
     },
   );
 
@@ -312,7 +312,7 @@ void main() {
 
     expect(repository.savedIds, ['lease-1_2026-11']);
     expect(find.text('Draft'), findsOneWidget);
-    expect(find.text('₹1329.50'), findsNWidgets(2));
+    expect(find.text('₹1,329.50'), findsNWidgets(2));
   });
 
   testWidgets(

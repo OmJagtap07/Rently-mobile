@@ -1,0 +1,33 @@
+{
+  "correlationId": "controlled_test_run",
+  "eventCount": 3,
+  "events": [
+    {
+      "timestamp": "2026-11-16T16:32:53.202487Z",
+      "correlationId": "controlled_test_run",
+      "eventName": "run_started",
+      "elapsedMs": 1,
+      "details": {
+        "correlationId": "controlled_test_run"
+      }
+    },
+    {
+      "timestamp": "2026-11-16T16:32:53.212865Z",
+      "correlationId": "controlled_test_run",
+      "eventName": "auth_state_received",
+      "elapsedMs": 11,
+      "authenticatedUid": "user_123",
+      "details": {}
+    },
+    {
+      "timestamp": "2026-11-16T16:32:53.215777Z",
+      "correlationId": "controlled_test_run",
+      "eventName": "profile_lookup_completed",
+      "elapsedMs": 14,
+      "authenticatedUid": "user_123",
+      "details": {
+        "role": "landlord"
+      }
+    }
+  ]
+}

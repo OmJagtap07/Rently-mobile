@@ -1,8 +1,8 @@
 # Rently 2.0 — Firestore Schema (Phase 1, Frozen)
 
 **Status:** Frozen for implementation
-**Version:** 1.10 — trusted rent-charge draft writes
-**Date:** 15 November 2026
+**Version:** 1.12 — structured property addresses and QR image uploads
+**Date:** 27 November 2026
 **Scope:** New Firebase project. Does not migrate the existing `transactions`/`tenants` collections from the current web app (see Phase 0 audit — those collections lack the relational structure needed here).
 
 ---
@@ -48,10 +48,15 @@
 |---|---|---|---|
 | landlordId | string (ref → users) | yes | owner |
 | name | string | yes | |
-| address | string | yes | |
-| googleMapsLink | string | no | |
+| address | string | yes | Legacy-compatible formatted address; retained for existing readers. |
+| streetAddress | string | yes for new properties | Missing on legacy properties; street-level address. |
+| locality | string | yes for new properties | Missing on legacy properties. |
+| city | string | yes for new properties | Missing on legacy properties. |
+| state | string | yes for new properties | Missing on legacy properties. |
+| pinCode | six-digit string | yes for new properties | Missing on legacy properties; validated as exactly six digits. |
+| googleMapsLink | HTTPS URL or null | no | Optional Google Maps URL. |
 | upiId | string | yes | Property-specific UPI VPA, validated against the supported `name@handle` format. |
-| upiQrImageUrl | string | yes | HTTPS URL of the property's UPI QR image. |
+| upiQrImageUrl | string | required on create; optional afterward | HTTPS Cloudinary secure URL for the property's UPI QR image. No image bytes are stored in Firestore; landlords can replace or remove the URL. |
 | upiDisplayName | string | yes | Configured recipient name tenants compare with the name shown in their UPI app; Rently does not independently verify identity. |
 | joinCode | string | yes | unique, tenant-facing code used to find/apply to this property |
 | status | enum: `active` \| `archived` | yes | soft-delete only |
@@ -124,6 +129,73 @@ integers. It is not a report snapshot and does not contain financial data.
 | createdAt / updatedAt | Timestamp | yes | |
 
 **Historical-record rule:** ending a lease sets `status: 'ended'` and `endDate`; the document is never deleted. `units.currentLeaseId` is cleared and `units.status` set to `vacant` in the same write (batch/transaction).
+
+Lease assignment accepts `securityDepositRequiredPaise` as a non-negative safe
+integer. The server creates the separate `securityDeposits/{leaseId}` record
+with the lease; deposit receipt or verification is never a condition for
+activating the lease. The amount is not stored on `leases` or in rent charges.
+
+### 5.2 `securityDeposits` and `securityDepositAttempts`
+
+Security deposits are separate from rent charges and ordinary `payments`.
+They do not change rent balances, rent payment statuses, rent collection
+totals, or rental income.
+
+**Aggregate document:** `securityDeposits/{leaseId}`; one per lease.
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| leaseId | string (ref → leases; document ID) | yes | |
+| tenantId, landlordId, propertyId, unitId | string | yes | Denormalized from the assigned lease and checked against the lease by the backend. |
+| amountRequiredPaise | non-negative safe integer | yes | Set during assignment; immutable after creation. Zero means no deposit is required. |
+| amountVerifiedPaise | non-negative safe integer (paise) | yes | Starts at zero; increased only by an owning-landlord acceptance transaction and never exceeds the requirement. |
+| status | enum: `not_required` \| `unpaid` \| `partially_received` \| `pending_verification` \| `received` | yes | `pending_verification` takes precedence while one attempt is pending; only verified installments affect the verified amount. |
+| pendingAttemptId | string (ref → securityDepositAttempts) | no | At most one pending attempt per deposit. Removed when that attempt is accepted or rejected. |
+| tenantName, propertyName, roomNumber | string | no | Display snapshots copied from the lease; not authorization sources. |
+| createdAt / updatedAt | Timestamp | yes | Server timestamps. |
+
+`securityDepositAttempts/{attemptId}` is an immutable-in-history installment
+submission. `attemptId` is the normalized client UUID idempotency key.
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| leaseId, securityDepositId | string | yes | Both identify the aggregate document by lease ID. |
+| tenantId, landlordId, propertyId, unitId | string | yes | Server-copied from and checked against the active lease. |
+| tenantName, propertyName, roomNumber | string | no | Display snapshots only. |
+| amountPaise | positive safe integer | yes | One partial or full installment; cannot exceed the remaining verified balance when submitted. |
+| transactionRef | string | yes | Trimmed 6–30 character ASCII alphanumeric UTR/reference; case-insensitive globally unique through a server-only hash claim. |
+| idempotencyKey | string (UUID) | yes | Same as document ID. |
+| uploadIntentId | string (ref → paymentUploadIntents) | yes | Single-use proof upload intent scoped to this lease and tenant. |
+| proof | map | yes | Immutable Cloudinary proof metadata including HTTPS URL, fixed folder, image type/format, bytes, upload timestamp, and intent ID. |
+| status | enum: `pending_verification` \| `verified` \| `rejected` | yes | Submission starts pending. |
+| submittedAt | Timestamp | yes | Server timestamp; reporting-period attribution uses the `Asia/Kolkata` month containing this timestamp. |
+| reviewDecision | enum: `accept` \| `reject` | no | Set only by the owning landlord review callable. |
+| reviewedAt | Timestamp | no | Server timestamp. |
+| reviewedBy | string (ref → users) | no | Owning landlord. |
+| rejectionReason | string | conditional | Required for rejected attempts; retained as historical audit data. |
+| createdAt / updatedAt | Timestamp | yes | Server timestamps. |
+
+Each attempt has immutable event records at
+`securityDepositAttempts/{attemptId}/events/{eventId}`. The backend creates a
+`submitted` event and exactly one `verified` or `rejected` decision event,
+including the server timestamp, actor ID, and installment amount. Client
+writes are denied. `securityDepositUtrClaims/{sha256(uppercase(trimmedUTR))}`
+are server-only uniqueness claims and contain the attempt ID, lease ID, and
+server creation timestamp.
+
+The tenant must own the active lease and have matching `users.activeLeaseId`
+to prepare or submit proof. One pending installment is allowed at a time.
+Rejected attempts remain intact and a replacement uses a new UUID, UTR, and
+upload intent. Only the owning landlord can verify or reject; verified
+installments increase `amountVerifiedPaise` transactionally and retries cannot
+count the same installment twice. Deposit submission and review increment the
+property `financialRevision` because they affect deposit report totals.
+
+**Deposit reporting (separate category):** submissions are attributed to the
+`Asia/Kolkata` month containing `submittedAt`. Verified installments contribute
+to security deposits received; pending installments are reported separately
+as pending proofs. Rejected attempts contribute to neither total. Deposit
+amounts never enter rent collections, rent outstanding, or rental income.
 
 ### 5.1 Rent value hierarchy (authoritative order)
 
@@ -329,15 +401,21 @@ records are rejected; denormalized payment IDs alone are not authoritative.
 
 ### 7.1 `paymentUploadIntents`
 
-**Document ID:** deterministic SHA-256 of the UTF-8 bytes of
-`lowercase(idempotencyKey)`. The globally unique key allows the function to
-reject reuse across tenants or bills; the stored tenant/bill fields bind the
-intent to its authorized scope. Documents are server-only.
+**Document ID:** rent-payment intents use SHA-256 of
+`lowercase(idempotencyKey)`. Security-deposit intents use SHA-256 of the
+UTF-8 bytes of
+`security-deposit:${leaseId}:${lowercase(idempotencyKey)}` so the shared
+collection remains scope-separated. The stored tenant and bill/lease fields
+bind each intent to its authorized scope. Documents are server-only.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | tenantId | string (ref → users) | yes | Authenticated tenant who requested the upload. |
-| rentChargeId | string (ref → rentCharges) | yes | Bill the proof is exclusively for. |
+| rentChargeId | string (ref → rentCharges) | conditional | Rent bill the proof is exclusively for when `scope` is absent or `rent_payment`. |
+| scope | enum: `rent_payment` \| `security_deposit` | no | Rent intents retain the existing contract; deposit intents set `security_deposit`. |
+| leaseId | string (ref → leases) | conditional | Required for `security_deposit`; binds the upload to that lease's deposit. |
+| securityDepositId | string | conditional | Required for `security_deposit`; equals `leaseId`. |
+| landlordId, propertyId, unitId | string | conditional | Required and server-copied from the lease for `security_deposit`. |
 | idempotencyKey | string (UUID) | yes | Client-generated key for retrying the same intent request. |
 | publicId | string | yes | Random immutable Cloudinary asset ID under the Rently proof folder. |
 | folder | string | yes | Fixed server-controlled Cloudinary folder; not client-selected. |
@@ -349,7 +427,8 @@ intent to its authorized scope. Documents are server-only.
 | expiresAt | Timestamp | yes | Server-set intent expiry, exactly `createdAt + 15 minutes`; independently checked at payment submission. |
 | uploadClaimId | string | no | Server-only transactional claim for an upload actively being forwarded to Cloudinary. |
 | uploadClaimExpiresAt | Timestamp | no | Server-only upload claim lease, set to 7 minutes from claim acquisition; expired claims can be reclaimed and do not block cleanup indefinitely. |
-| consumedByPaymentId | string (ref → payments) | no | Set atomically when consumed. |
+| consumedByPaymentId | string (ref → payments) | conditional | Set atomically for a rent payment. |
+| consumedByDepositAttemptId | string (ref → securityDepositAttempts) | conditional | Set atomically for a security-deposit attempt. |
 | cleanedAt | Timestamp | no | Set after deletion succeeds or the asset is already absent. |
 | createdAt / updatedAt | Timestamp | yes | Server timestamps. |
 
@@ -567,7 +646,12 @@ properties ──1:N── joinRequests ──N:1── users (tenant)
 properties ──1:N── expenses
 users ──1:N── notifications
 paymentProofCleanupOutbox (server-only)
+securityDepositUtrClaims (server-only)
 ```
+
+`securityDeposits/{leaseId}` has one aggregate per lease and
+`securityDepositAttempts` retains each submitted installment and decision.
+Neither collection is a child or alias of `rentCharges` or `payments`.
 
 ---
 
@@ -592,6 +676,24 @@ server-mediated upload endpoint; direct client-to-Cloudinary signatures are
 prohibited.
 
 ## 12. Changelog
+
+**v1.11 — security-deposit collection:**
+- Added a per-lease deposit aggregate, immutable installment attempts, decision
+  events, and server-only UTR claims.
+- Required the lease-assignment callable to initialize the aggregate without
+  treating lease activation as deposit receipt.
+- Defined partial installment, proof, ownership, report attribution, and
+  separate financial reporting semantics.
+- Extended scoped proof upload intents to support the deposit scope without
+  changing the existing rent-payment contract.
+
+**v1.12 — structured property addresses and QR image uploads:**
+- Added separately validated address fields for new properties while retaining
+  the legacy formatted `address` string and allowing existing documents to omit
+  the new fields.
+- QR images are uploaded through a short-lived server-authorized Cloudinary
+  endpoint; only the secure image URL is stored in the existing
+  `upiQrImageUrl` field.
 
 **Phase 5D reporting policy clarification (2026-11-13; schema shape unchanged):**
 - Distinguished submission-based collection attribution (`submittedAt`) from

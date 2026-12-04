@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 
 import 'firebase_options.dart';
 import 'auth/auth_gate.dart';
+import 'design_system/rently_theme.dart';
 import 'notifications/notification_service.dart';
 import 'notifications/notification_message_handler.dart';
 
@@ -16,6 +17,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   late final FirebaseOptions options;
+
   try {
     options = DefaultFirebaseOptions.currentPlatform;
   } on UnsupportedError catch (error) {
@@ -24,28 +26,26 @@ Future<void> main() async {
     );
     return;
   }
+
+  // Initialize Firebase exactly once.
   await Firebase.initializeApp(options: options);
 
+  // Connect to local Firebase emulators in debug mode.
   if (kDebugMode) {
-    _connectToFirebaseEmulators();
+    await FirebaseAuth.instance.useAuthEmulator('localhost', 9099);
+
+    FirebaseFirestore.instance.useFirestoreEmulator('localhost', 8080);
+
+    FirebaseFunctions.instance.useFunctionsEmulator('localhost', 5001);
+
+    debugPrint('Connected to Firebase Auth Emulator: localhost:9099');
+    debugPrint('Connected to Firestore Emulator: localhost:8080');
+    debugPrint('Connected to Functions Emulator: localhost:5001');
   }
 
   await NotificationService.instance.initialize();
+
   runApp(const RentlyApp());
-}
-
-void _connectToFirebaseEmulators() {
-  // Use 10.0.2.2 for Android emulator, 127.0.0.1 for iOS simulator and web
-  String emulatorHost = 'localhost';
-  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-    emulatorHost = '10.0.2.2';
-  }
-
-  FirebaseAuth.instance.useAuthEmulator(emulatorHost, 9099);
-
-  FirebaseFirestore.instance.useFirestoreEmulator(emulatorHost, 8080);
-
-  FirebaseFunctions.instance.useFunctionsEmulator(emulatorHost, 5001);
 }
 
 class RentlyApp extends StatelessWidget {
@@ -56,6 +56,9 @@ class RentlyApp extends StatelessWidget {
     return MaterialApp(
       title: 'Rently',
       debugShowCheckedModeBanner: false,
+      theme: RentlyTheme.light,
+      darkTheme: RentlyTheme.dark,
+      themeMode: ThemeMode.system,
       home: const AuthGate(),
       builder: (context, child) =>
           _NotificationFeedbackHost(child: child ?? const SizedBox.shrink()),
@@ -72,6 +75,9 @@ class FirebaseConfigurationRequiredApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Rently setup required',
+      theme: RentlyTheme.light,
+      darkTheme: RentlyTheme.dark,
+      themeMode: ThemeMode.system,
       home: Scaffold(
         appBar: AppBar(title: const Text('Firebase setup required')),
         body: Padding(

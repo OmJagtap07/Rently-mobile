@@ -1,4 +1,4 @@
-const projectId = "demo-rently";
+const projectId = process.env.PHASE3_PROJECT_ID ?? "demo-rently";
 const authEmulatorPort =
   process.env.PHASE3_AUTH_EMULATOR_PORT ?? "9099";
 const firestoreEmulatorPort =
@@ -607,6 +607,12 @@ async function cleanupFixture(): Promise<void> {
     await expenseRef.delete();
   }
   await deleteMatching("joinRequests", "tenantId", fixture.tenantIds);
+  await deleteMatching("securityDeposits", "propertyId", fixture.propertyIds);
+  await deleteMatching(
+    "securityDepositAttempts",
+    "propertyId",
+    fixture.propertyIds
+  );
   await deleteMatching("leases", "tenantId", fixture.tenantIds);
   await deleteMatching("units", "propertyId", fixture.propertyIds);
   await deleteMatching("properties", "landlordId", [
@@ -846,6 +852,57 @@ describe("createJoinRequest emulator integration", () => {
 
 describe("acceptJoinRequest emulator integration", () => {
   it(
+    "prepares deposit proof uploads against the Functions emulator route",
+    async () => {
+      await firestore()
+        .collection("properties")
+        .doc(fixture.propertyId)
+        .update({
+          upiId: "rently@okaxis",
+          upiDisplayName: "Phase 3 Landlord",
+          upiQrImageUrl: "https://example.test/property-qr.png",
+        });
+      const requestId = await addJoinRequest(
+        fixture.tenant.uid,
+        fixture.propertyId,
+        fixture.landlord.uid,
+        "Phase 3 Property"
+      );
+      const accepted = await callFunction(
+        "acceptJoinRequest",
+        fixture.landlord,
+        {
+          joinRequestId: requestId,
+          unitId: fixture.vacantUnitId,
+          securityDepositRequiredPaise: 25_000,
+        }
+      );
+      expect(accepted.error).toBeUndefined();
+
+      const response = await callFunction(
+        "prepareSecurityDepositProofUpload",
+        fixture.tenant,
+        {
+          leaseId: accepted.result?.leaseId,
+          idempotencyKey: randomUUID(),
+          recipientNameConfirmed: true,
+          format: "png",
+          bytes: 100,
+        }
+      );
+
+      expect(response.error).toBeUndefined();
+      const uploadUrl = new URL(response.result?.uploadUrl as string);
+      expect(uploadUrl.origin).toBe(
+        `http://127.0.0.1:${functionsEmulatorPort}`
+      );
+      expect(uploadUrl.pathname).toBe(
+        `/${projectId}/us-central1/uploadPaymentProof`
+      );
+    }
+  );
+
+  it(
     "creates an active lease, occupies the unit, links the tenant, " +
       "and rejects requests",
     async () => {
@@ -865,7 +922,11 @@ describe("acceptJoinRequest emulator integration", () => {
       const response = await callFunction(
         "acceptJoinRequest",
         fixture.landlord,
-        {joinRequestId: requestId, unitId: fixture.vacantUnitId}
+        {
+          joinRequestId: requestId,
+          unitId: fixture.vacantUnitId,
+          securityDepositRequiredPaise: 25_000,
+        }
       );
 
       expect(response.error).toBeUndefined();
@@ -873,9 +934,17 @@ describe("acceptJoinRequest emulator integration", () => {
       expect(response.result?.autoRejectedCount).toBe(1);
 
       const leaseId = response.result?.leaseId as string;
-      const [lease, unit, tenant, acceptedRequest, rejectedRequest] =
+      const [
+        lease,
+        deposit,
+        unit,
+        tenant,
+        acceptedRequest,
+        rejectedRequest,
+      ] =
       await Promise.all([
         firestore().collection("leases").doc(leaseId).get(),
+        firestore().collection("securityDeposits").doc(leaseId).get(),
         firestore().collection("units").doc(fixture.vacantUnitId).get(),
         firestore().collection("users").doc(fixture.tenant.uid).get(),
         firestore().collection("joinRequests").doc(requestId).get(),
@@ -897,6 +966,14 @@ describe("acceptJoinRequest emulator integration", () => {
         status: "occupied",
         currentLeaseId: leaseId,
       });
+      expect(deposit.data()).toMatchObject({
+        leaseId,
+        tenantId: fixture.tenant.uid,
+        landlordId: fixture.landlord.uid,
+        amountRequiredPaise: 25_000,
+        amountVerifiedPaise: 0,
+        status: "unpaid",
+      });
       expect(tenant.data()?.activeLeaseId).toBe(leaseId);
       expect(acceptedRequest.data()?.status).toBe("accepted");
       expect(rejectedRequest.data()).toMatchObject({
@@ -917,7 +994,11 @@ describe("acceptJoinRequest emulator integration", () => {
     const response = await callFunction(
       "acceptJoinRequest",
       fixture.otherLandlord,
-      {joinRequestId: requestId, unitId: fixture.vacantUnitId}
+      {
+      joinRequestId: requestId,
+      unitId: fixture.vacantUnitId,
+      securityDepositRequiredPaise: 0,
+      }
     );
 
     expect(response.error?.status).toBe("PERMISSION_DENIED");
@@ -934,7 +1015,11 @@ describe("acceptJoinRequest emulator integration", () => {
     const response = await callFunction(
       "acceptJoinRequest",
       fixture.landlord,
-      {joinRequestId: requestId, unitId: fixture.occupiedUnitId}
+      {
+      joinRequestId: requestId,
+      unitId: fixture.occupiedUnitId,
+      securityDepositRequiredPaise: 0,
+      }
     );
 
     expect(response.error?.status).toBe("FAILED_PRECONDITION");
@@ -951,7 +1036,11 @@ describe("acceptJoinRequest emulator integration", () => {
     const response = await callFunction(
       "acceptJoinRequest",
       fixture.tenant,
-      {joinRequestId: requestId, unitId: fixture.vacantUnitId}
+      {
+      joinRequestId: requestId,
+      unitId: fixture.vacantUnitId,
+      securityDepositRequiredPaise: 0,
+      }
     );
 
     expect(response.error?.status).toBe("PERMISSION_DENIED");
@@ -998,12 +1087,20 @@ describe("acceptJoinRequest emulator integration", () => {
       const firstAcceptance = await callFunction(
         "acceptJoinRequest",
         fixture.landlord,
-        {joinRequestId: firstRequestId, unitId: fixture.vacantUnitId}
+        {
+          joinRequestId: firstRequestId,
+          unitId: fixture.vacantUnitId,
+          securityDepositRequiredPaise: 0,
+        }
       );
       const secondAcceptance = await callFunction(
         "acceptJoinRequest",
         fixture.landlord,
-        {joinRequestId: secondRequestId, unitId: fixture.occupiedUnitId}
+        {
+          joinRequestId: secondRequestId,
+          unitId: fixture.occupiedUnitId,
+          securityDepositRequiredPaise: 0,
+        }
       );
 
       expect(firstAcceptance.error).toBeUndefined();
@@ -1012,7 +1109,11 @@ describe("acceptJoinRequest emulator integration", () => {
       const unavailableAttempt = await callFunction(
         "acceptJoinRequest",
         fixture.landlord,
-        {joinRequestId: thirdRequestId, unitId: fixture.vacantUnitId}
+        {
+          joinRequestId: thirdRequestId,
+          unitId: fixture.vacantUnitId,
+          securityDepositRequiredPaise: 0,
+        }
       );
       expect(unavailableAttempt.error?.status).toBe("FAILED_PRECONDITION");
       let thirdRequest = await firestore()
@@ -1034,7 +1135,11 @@ describe("acceptJoinRequest emulator integration", () => {
       const finalAcceptance = await callFunction(
         "acceptJoinRequest",
         fixture.landlord,
-        {joinRequestId: thirdRequestId, unitId: fixture.vacantUnitId}
+        {
+          joinRequestId: thirdRequestId,
+          unitId: fixture.vacantUnitId,
+          securityDepositRequiredPaise: 0,
+        }
       );
       expect(finalAcceptance.error).toBeUndefined();
       expect(finalAcceptance.result?.success).toBe(true);
@@ -1370,7 +1475,7 @@ describe("monthly rent-charge emulator integration", () => {
         .doc(rentChargeId)
         .get();
       expect(finalized.data()).toMatchObject({
-        status: "finalized",
+        status: "overdue",
         subtotal: 142595,
         total: 142595,
         dueDate: "2026-11-10",
@@ -2565,7 +2670,7 @@ describe("expense integrity emulator integration", () => {
       expect(expense.data()).toMatchObject({
         status: "active",
         amount: 5000,
-        version: 3,
+        version: 4,
       });
       expect(events.size).toBe(4);
       const archiveEvent = (await expenseRef.collection("auditEvents")
@@ -3036,6 +3141,46 @@ describe("expense integrity emulator integration", () => {
 });
 
 describe("financial reporting emulator integration", () => {
+  it("reports deposits separately from rent collections", async () => {
+    const submittedAt = admin.firestore.Timestamp.fromDate(
+      new Date("2026-11-12T12:00:00.000Z")
+    );
+    const attempts = [
+      {status: "verified", amountPaise: 40_000},
+      {status: "pending_verification", amountPaise: 25_000},
+      {status: "rejected", amountPaise: 5_000},
+    ];
+    await Promise.all(attempts.map((attempt) =>
+      firestore().collection("securityDepositAttempts").doc(randomUUID()).set({
+        leaseId: "report-test-lease",
+        securityDepositId: "report-test-lease",
+        tenantId: fixture.tenant.uid,
+        landlordId: fixture.landlord.uid,
+        propertyId: fixture.propertyId,
+        unitId: fixture.vacantUnitId,
+        ...attempt,
+        submittedAt,
+        createdAt: submittedAt,
+        updatedAt: submittedAt,
+      })
+    ));
+
+    const response = await callFunction(
+      "getPropertyFinancialReport",
+      fixture.landlord,
+      {propertyId: fixture.propertyId, month: "2026-11"}
+    );
+
+    expect(response.error).toBeUndefined();
+    expect(response.result?.pageTotals).toMatchObject({
+      verifiedCollections: {amountPaise: 0, count: 0},
+      securityDeposits: {
+        verified: {amountPaise: 40_000, count: 1},
+        pending: {amountPaise: 25_000, count: 1},
+      },
+    });
+  });
+
   it("enforces landlord role and property ownership", async () => {
     const reportInput = {
       propertyId: fixture.propertyId,
@@ -3069,6 +3214,7 @@ describe("financial reporting emulator integration", () => {
       bills: null,
       payments: null,
       expenses: null,
+      depositAttempts: null,
     });
     expect(response.result?.asOfUtcDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
@@ -3083,7 +3229,7 @@ describe("financial reporting emulator integration", () => {
         overrides: Record<string, unknown> = {}
       ) =>
         signedReportCursor({
-          version: 3,
+          version: 4,
           uid: fixture.landlord.uid,
           propertyId: fixture.propertyId,
           month: "2026-11",
@@ -3103,7 +3249,7 @@ describe("financial reporting emulator integration", () => {
         callFunction("getPropertyFinancialReport", fixture.landlord, {
           propertyId,
           month,
-          cursors,
+          cursors: {depositAttempts: null, ...cursors},
         });
       const billToken = makeCursor("bills", "missing-bill");
       const payload = billToken.split(".");
@@ -3249,7 +3395,7 @@ describe("financial reporting emulator integration", () => {
     async () => {
       const nowSeconds = Math.floor(Date.now() / 1000);
       const token = signedReportCursor({
-        version: 3,
+        version: 4,
         uid: fixture.landlord.uid,
         propertyId: fixture.propertyId,
         month: "2026-11",
@@ -3266,7 +3412,12 @@ describe("financial reporting emulator integration", () => {
         {
           propertyId: fixture.propertyId,
           month: "2026-11",
-          cursors: {bills: token, payments: null, expenses: null},
+          cursors: {
+            bills: token,
+            payments: null,
+            expenses: null,
+            depositAttempts: null,
+          },
         }
       );
 
@@ -3352,7 +3503,10 @@ describe("financial reporting emulator integration", () => {
       expect(typeof cursors.bills).toBe("string");
       expect(typeof cursors.payments).toBe("string");
       expect(typeof cursors.expenses).toBe("string");
-      const cursorPayloads = Object.values(cursors).map((token) =>
+      expect(cursors.depositAttempts).toBeNull();
+      const cursorPayloads = Object.values(cursors)
+        .filter((token) => typeof token === "string")
+        .map((token) =>
         JSON.parse(Buffer.from(
           (token as string).split(".")[0],
           "base64url"
@@ -3399,6 +3553,7 @@ describe("financial reporting emulator integration", () => {
             bills: cursors.payments,
             payments: null,
             expenses: cursors.expenses,
+            depositAttempts: null,
           },
         },
         {
@@ -3409,6 +3564,7 @@ describe("financial reporting emulator integration", () => {
             bills: null,
             payments: cursors.bills,
             expenses: cursors.expenses,
+            depositAttempts: null,
           },
         },
         {
@@ -3419,6 +3575,7 @@ describe("financial reporting emulator integration", () => {
             bills: cursors.bills,
             payments: cursors.payments,
             expenses: cursors.bills,
+            depositAttempts: null,
           },
         },
       ];
