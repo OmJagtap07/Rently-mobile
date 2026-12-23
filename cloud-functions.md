@@ -146,10 +146,11 @@ server-derived result every 15 seconds while the request is pending.
 - `units/{unitId}` exists, `propertyId == joinRequests.propertyId`, `landlordId == caller.uid`, `status == 'vacant'`.
 - Re-read `users/{joinRequests.tenantId}.activeLeaseId` **inside the transaction** — must be `null`. (This is the race-condition check flagged earlier: two landlords accepting the same tenant near-simultaneously must not both succeed.)
 - `securityDepositRequiredPaise` must be a non-negative safe integer in paise. Zero means no deposit is required.
+- Optional `joiningDate` must be a real `YYYY-MM-DD` calendar date.
 
 **Transaction steps (in one `runTransaction`):**
 1. `joinRequests/{id}.status = 'accepted'`, `respondedAt = now`, `respondedBy = caller.uid`.
-2. Create `leases/{newLeaseId}`: `tenantId`, `landlordId`, `propertyId`, `unitId`, `joiningDate` (input or `today`), `currentBaseRent = units.baseRent`, `status: 'active'`.
+2. Create `leases/{newLeaseId}`: `tenantId`, `landlordId`, `propertyId`, `unitId`, `joiningDate` (input or `today`), `rentDueDay` (the calendar day of `joiningDate`), `currentBaseRent = units.baseRent`, `status: 'active'`.
 3. Create `securityDeposits/{newLeaseId}` with the lease's IDs and display snapshots, `amountRequiredPaise`, `amountVerifiedPaise: 0`, and status `not_required` for a zero requirement or `unpaid` otherwise. Creating the lease or aggregate never implies deposit receipt.
 4. `units/{unitId}.currentLeaseId = newLeaseId`, `status = 'occupied'`.
 5. `users/{tenantId}.activeLeaseId = newLeaseId`.
@@ -188,6 +189,23 @@ server-derived result every 15 seconds while the request is pending.
 
 **Idempotency:** safe — retried call on an already-ended lease fails with `failed-precondition` rather than re-running the side effects.
 
+## 5.1 `updateLeaseRentDueDay`
+
+**Trigger:** callable
+**Auth:** `role == 'landlord'`, caller's `uid == leases.landlordId`.
+
+**Input:** `{ leaseId: string, rentDueDay: number }`, where `rentDueDay` is an
+integer from 1 through 31.
+
+The transaction verifies that the lease exists, belongs to the caller, and is
+active, then updates only `rentDueDay` and `updatedAt`. This field is not
+client-writable. Due days longer than a given month are clamped to that
+month's final calendar day. Updating a lease recalculates unfinalized drafts
+when they are edited or finalized; finalized bills remain unchanged.
+
+**Errors:** `unauthenticated`, `permission-denied`, `invalid-argument`,
+`not-found`, and `failed-precondition` for an ended lease.
+
 **Note:** does *not* touch any `rentCharges` — an ended lease's unpaid/overdue bills remain exactly as they are (historical record, per schema.md §14/architecture.md §14). Collecting on them after move-out is a landlord/offline concern, not something this function resolves.
 
 ---
@@ -219,9 +237,10 @@ the referenced lease, property, and unit.
   `landlordId`, `tenantId`, `propertyId`, and `unitId` from the lease; verify
   each linked record and caller ownership.
 - Recalculate `subtotal` and `total` on the server. Create the draft at
-  `${leaseId}_${billingMonth}`, with the due date set to the 10th. Draft edits
-  may change only `lineItems`, `subtotal`, `total`, and `updatedAt`; finalized
-  bills cannot be edited.
+  `${leaseId}_${billingMonth}`, with the due date computed from the active
+  lease's `rentDueDay` (falling back to the joining-date day for legacy leases).
+  Draft edits recalculate this provisional due date; finalized bills cannot be
+  edited.
 - A null `expectedUpdatedAt` is for creation. If an identical draft already
   exists, return its deterministic ID without writing or incrementing the
   revision. For an edit, require the supplied seconds/nanoseconds to match the
@@ -257,11 +276,12 @@ edit committed is rejected as stale, preventing an overwrite of newer changes.
 - `billingMonth` matches the ID's month segment (defense-in-depth against a malformed draft).
 - `lineItems` contains at most 10 entries and exactly one `rent` entry; each item is validated server-side.
 - `subtotal` recomputed server-side from `lineItems` and must match the stored `subtotal` (catches any client-side arithmetic drift before it becomes historical fact).
-- Draft `total` matches `subtotal`, and its precomputed `dueDate` is the 10th of `billingMonth`.
+- Draft `total` matches `subtotal`. The server recomputes `dueDate` from the
+  current lease due day, clamping it to the month's final day as needed.
 - No other `rentCharges` doc already exists for this `leaseId` + `billingMonth` — the composite ID (schema.md §6) makes this a single existence check, not a query.
 
 **Transaction steps:**
-1. `rentCharges/{id}.status = 'finalized'`, `finalizedAt = now`, `finalizedBy = caller.uid`, `dueDate = 10th of billingMonth`, `total = subtotal` (fines/adjustments are zero at this point).
+1. `rentCharges/{id}.status = 'finalized'`, `finalizedAt = now`, `finalizedBy = caller.uid`, `dueDate = computed lease due date`, `total = subtotal` (fines/adjustments are zero at this point). This snapshots the current due day; later lease changes do not rewrite finalized bills.
 
 **Result:** `{ rentChargeId: string, dueDate: string, total: number }`
 
@@ -271,7 +291,22 @@ edit committed is rejected as stale, preventing an overwrite of newer changes.
 
 ---
 
-## 7. `applyManualFine`
+## 7. Billing-cycle settings and scheduled ledger actions
+
+`getLandlordBillingCycleSettings` and `saveLandlordBillingCycleSettings` are
+landlord-only callables. The save callable validates draft/send days as integers
+from 1–31, stores `Asia/Kolkata`, and rejects unsupported fields. The
+`runLandlordBillingCycle` scheduler runs daily at 09:00 Asia/Kolkata. On a
+landlord's configured draft day it creates one rent-only draft per active lease
+for the next month. On the send day it creates missing current-month drafts,
+then finalizes them transactionally and creates tenant notifications.
+
+`sendRentReminder` is landlord-only and accepts only `overdue` rent charges.
+It checks active lease/tenant/property ownership, writes a durable tenant
+notification, and stores `lastReminderAt`. A second reminder fails safely when
+the same charge was reminded within 24 hours.
+
+## 8. `applyManualFine`
 
 **Trigger:** callable
 **Auth:** `role == 'landlord'`, caller's `uid == rentCharges.landlordId`.
@@ -467,10 +502,8 @@ or expired intent), `invalid-argument` (unsupported format or byte count),
   `overdue`. A `finalized` bill is not eligible until its scheduled transition
   changes it to `due`.
 - Validate and normalize the idempotency UUID to lowercase. Trim the required
-  UTR/reference; require 6–30 ASCII alphanumeric characters
-  (`^[A-Za-z0-9]{6,30}$`) after trimming. Preserve the trimmed submitted value
-  in payment history and use its uppercase form for the per-bill uniqueness
-  claim.
+  UTR/reference and require exactly 12 digits. Preserve the trimmed submitted
+  value in payment history and use its normalized value for uniqueness claims.
 - Intent exists, belongs to this tenant and bill, is `issued`, and is not
   expired or consumed. Its 15-minute expiry must be valid at consumption.
   Reject an intent with an unexpired `uploadClaimExpiresAt`; upload completion
@@ -550,6 +583,7 @@ payment's `landlordId`.
 {
   paymentId: string,
   decision: 'accept' | 'reject',
+  transactionRef?: string, // corrected 12-digit UTR/reference
   rejectionReasonCode?: 'old_or_used_screenshot'
     | 'blurry_or_unreadable_screenshot'
     | 'incomplete_amount'
@@ -557,7 +591,7 @@ payment's `landlordId`.
     | 'payment_not_received'
     | 'screenshot_bill_mismatch'
     | 'other',
-  rejectionExplanation?: string
+  rejectionExplanation?: string // optional 1–500 character note
 }
 ```
 
@@ -579,40 +613,36 @@ relationship before either decision:
 Reject missing or inconsistent linked records; do not rely only on IDs copied
 into the payment document.
 
-Rejection requires one `rejectionReasonCode` from the listed choices. Persist
-the selected code and its exact canonical display label: “Old or previously
-used screenshot”, “Blurry or unreadable screenshot”, “Payment amount is
-incomplete”, “Incorrect UTR/reference number”, “Payment not received in
-landlord's account”, “Screenshot does not match this rent bill”, or “Other”.
-For the six predefined reasons, `rejectionExplanation` must be absent; reject
-the request if it is supplied, including as a blank string. For `other`, require
-a trimmed `rejectionExplanation` of 10–500 characters. Persist the explanation
-only for `other`. Do not accept an arbitrary reason for the predefined codes.
+Rejection requires one `rejectionReasonCode` from the listed choices. The
+queue presents “Wrong amount”, “UTR not found”, “Screenshot unclear”,
+“Doesn't match this bill”, and “Other”; legacy reason codes remain supported.
+An optional trimmed `rejectionExplanation` of 1–500 characters may accompany
+any rejection. For either decision, an optional corrected `transactionRef` must
+be exactly 12 digits and is transactionally checked against existing UTR
+claims before it is saved.
 
 For `accept`, reject any rejection code or explanation in the input.
 
 **Accept transaction:** atomically set payment status to `verified`,
-`reviewedAt = now`, `reviewedBy = caller.uid`, and `proofCleanup.status =
-retained`; set bill status to `paid` and `paidAt = now`; create a deterministic
-`payment_accepted` notification for the tenant. Proof remains in Cloudinary
-and is never queued for deletion. `reviewedAt` records when the landlord
-successfully makes the verification decision; no `verifiedAt` field is
-introduced.
+`reviewedAt = now`, `lastReviewedAt = now`, `reviewedBy = caller.uid`, a
+server-generated `reviewActionId`, and a 10-second `undoExpiresAt`; set
+`proofCleanup.status = retained`; set bill status to `paid` and `paidAt = now`;
+append a server-only review event; and create a notification for the tenant.
+Proof remains in Cloudinary and is never queued for deletion. `reviewedAt`
+records the current decision; no `verifiedAt` field is introduced.
 
 **Reject transaction:** atomically set payment status to `rejected`,
-`reviewedAt`, `reviewedBy`, `rejectionReasonCode`, and canonical
-`rejectionReason`; for `other`, also set `rejectionExplanation`; set
-`proofCleanup.status = pending` and `proofCleanup.requestedAt = now`; restore
-bill status to `overdue` only when `dueDate` is earlier than the current UTC
-date (`YYYY-MM-DD`), otherwise `due`; enqueue a deterministic
-`paymentProofCleanupOutbox` task;
-and create a deterministic `payment_rejected` notification for the tenant.
-Notification body includes the selected rejection reason and, for `other`, its
-explanation; it explains a new attempt may be submitted. The payment and proof
-metadata remain in Firestore. A rejected payment does not automatically label
-the tenant fraudulent.
+`reviewedAt`, `lastReviewedAt`, `reviewedBy`, `reviewActionId`,
+`undoExpiresAt`, `rejectionReasonCode`, and canonical `rejectionReason`;
+persist the optional note; set `proofCleanup.status = pending` and
+`proofCleanup.requestedAt = now`; restore bill status to `overdue` only when
+`dueDate` is earlier than the current UTC date (`YYYY-MM-DD`), otherwise `due`;
+enqueue a deterministic `paymentProofCleanupOutbox` task whose first attempt
+is delayed 15 seconds; append a server-only review event; and create a tenant
+notification. The payment and proof metadata remain in Firestore. A rejected
+payment does not automatically label the tenant fraudulent.
 
-**Result:** `{ success: true, paymentId: string, decision: 'accept' | 'reject', rentChargeStatus: 'paid' | 'due' | 'overdue' }`
+**Result:** `{ success: true, paymentId: string, decision: 'accept' | 'reject', reviewActionId: string, rentChargeStatus: 'paid' | 'due' | 'overdue' }`
 
 **Errors:** `failed-precondition` (wrong method, resolved payment, or
 bill/payment mismatch), `invalid-argument` (missing/unknown rejection code,
@@ -620,9 +650,19 @@ explanation supplied for a predefined reason, or missing/invalid `other`
 explanation),
 `not-found`, `permission-denied`.
 
+**Undo:** `undoUpiPaymentReview` requires the same owning landlord and the
+returned `reviewActionId`. It can be used for 10 seconds, only while the
+payment, bill, and (for rejection) unclaimed cleanup task still match the
+reviewed state. The transaction restores the payment and bill to
+`pending_verification`/`payment_pending`, restores any corrected UTR and its
+prior duplicate-detection state, cancels pending rejection cleanup, appends an
+immutable undo event, and increments `financialRevision`. A cleanup already
+being processed or a newer conflicting financial action makes Undo fail safely.
+Undo requests are idempotent.
+
 **Idempotency:** retrying the same decision after commit returns the committed
-result without duplicating notifications or cleanup tasks. A conflicting
-decision after resolution fails.
+result without duplicating notifications, audit events, or cleanup tasks. A
+conflicting decision after resolution fails.
 
 ### Phase 5D reporting semantics and callable
 
@@ -1029,7 +1069,7 @@ again in the transaction.
   uploadIntentId: string, // 64-character SHA-256 ID
   idempotencyKey: string, // UUID
   amountPaise: number, // positive safe integer, at most remaining balance
-  transactionRef: string // trimmed 6–30 character ASCII alphanumeric UTR
+  transactionRef: string // trimmed 12-digit UTR
 }
 ```
 
@@ -1061,7 +1101,8 @@ property.
 {
   attemptId: string, // UUID and attempt document ID
   decision: 'accept' | 'reject',
-  rejectionReason?: string // required for reject, 3–500 trimmed characters
+  rejectionReason?: string, // required for reject, 3–500 trimmed characters
+  transactionRef?: string // optional corrected 12-digit UTR/reference
 }
 ```
 
@@ -1071,12 +1112,23 @@ adds the installment exactly once to `amountVerifiedPaise`; the aggregate
 becomes `partially_received` or `received`. Rejection records the required
 reason and preserves the attempt while releasing the pending slot; the
 aggregate becomes `unpaid` or `partially_received`, based only on previously
-verified amounts. Both decisions append an immutable event, use server
-timestamps, and increment the property's `financialRevision`. Retrying the
-same decision by the same landlord is idempotent; another decision or actor
-cannot overwrite the outcome.
+verified amounts. An optional corrected UTR must be exactly 12 digits and
+must not be claimed by another payment. Both decisions append an immutable
+event, set `reviewedBy`, `reviewedAt`, `lastReviewedAt`, a server-generated
+`reviewActionId`, and a 10-second `undoExpiresAt`, use server timestamps, and
+increment the property's `financialRevision`. Retrying the same decision by
+the same landlord is idempotent; another decision or actor cannot overwrite
+the outcome.
 
-**Result:** `{ success: true, attemptId, decision, depositStatus }`.
+**Result:** `{ success: true, attemptId, decision, reviewActionId, depositStatus }`.
+
+`undoSecurityDepositPaymentReview` requires the same owning landlord and
+`reviewActionId` within 10 seconds. It restores the installment to pending
+review, the aggregate to its previous verified amount, and any corrected UTR
+with its prior duplicate-detection state only if there has been no subsequent
+deposit submission or verification. The original decision and an immutable
+undo event remain in the attempt's event history. Retrying the same undo is
+idempotent.
 
 **Errors:** `unauthenticated`, `permission-denied`, `invalid-argument`,
 `not-found`, `failed-precondition`.
@@ -1215,10 +1267,12 @@ VAPID key, and authorized hosting origin are configured.
 | getPendingRequestAvailability | callable | tenant |
 | acceptJoinRequest | callable | landlord |
 | endLease | callable | landlord |
+| updateLeaseRentDueDay | callable | landlord |
 | prepareSecurityDepositProofUpload | callable | tenant |
 | uploadPaymentProof (`security_deposit` intent scope) | HTTPS upload endpoint | tenant with valid scoped upload token |
 | submitSecurityDepositPayment | callable | tenant |
 | reviewSecurityDepositPayment | callable | owning landlord |
+| undoSecurityDepositPaymentReview | callable | same owning landlord within 10 seconds |
 | finalizeRentCharge | callable | landlord |
 | applyManualFine | callable | landlord |
 | applyAdjustment | callable | landlord |
@@ -1226,6 +1280,7 @@ VAPID key, and authorized hosting origin are configured.
 | uploadPaymentProof | HTTPS upload endpoint | tenant with valid scoped upload token |
 | createUpiPayment | callable | tenant |
 | verifyUpiPayment | callable | landlord |
+| undoUpiPaymentReview | callable | same owning landlord within 10 seconds |
 | recoverPaymentProofCleanup | scheduled/outbox worker | — |
 | send25thLandlordReminder | scheduled | — |
 | send1stTenantNotifications | scheduled | — |
@@ -1247,9 +1302,8 @@ VAPID key, and authorized hosting origin are configured.
    exponential backoff; set the base delay and define the administrative
    requeue procedure. Cleanup uses its own outbox, not the notification
    delivery records.
-6. UTR is resolved to a trimmed 6–30 character ASCII alphanumeric value,
-   unique case-insensitively per bill. Rejection reasons use the fixed enum;
-   `other` requires a 10–500 character explanation.
+6. UTR is validated as a trimmed 12-digit value. Rejection reasons use the
+   fixed enum; an optional note can accompany any reason.
 7. Cloudinary's standard signed-upload signature lasts one hour, so the
    server-mediated `uploadPaymentProof` endpoint is mandatory to enforce the
    10-minute permission. Never send that standard signature to Flutter.
@@ -1263,8 +1317,8 @@ metadata.
 - Callable role, authentication, and ownership tests: unauthenticated callers,
   wrong roles, another tenant's bill/intent, another landlord's payment, and
   missing or inconsistent tenant/bill/lease/property/unit relationships.
-- Submission integrity tests: missing/invalid UTR, 6/30-character boundaries,
-  out-of-range and non-alphanumeric UTRs, invalid or expired upload permission
+- Submission integrity tests: missing/invalid UTR, non-12-digit and
+  non-numeric UTRs, invalid or expired upload permission
   and intent independently, wrong Cloudinary account/public ID/folder,
   non-HTTPS URL, each accepted/rejected format, sizes at 1 byte and 5,000,000
   bytes and above 5,000,000 bytes, declared-vs-actual metadata mismatch,
@@ -1281,9 +1335,9 @@ metadata.
   and replacement attempts; report isolation, submission-month attribution,
   and financial-revision changes; direct Firestore writes denied.
 - Verification tests: owning landlord accept/reject, foreign landlord denied,
-  each predefined rejection reason, explanation rejected for predefined
-  reasons even when blank, trimmed `other` explanation required within
-  10–500 characters, duplicate decision idempotency,
+  each predefined rejection reason, optional 1–500-character rejection notes,
+  corrected-UTR uniqueness, duplicate decision idempotency, 10-second guarded
+  undo for rent and deposit reviews, cleanup-vs-undo races,
   due-versus-overdue restoration at the UTC date boundary, notification emitted
   once with the selected reason and explanation, and no fraud label.
 - Cleanup tests: expired unused upload deletion, rejected proof deletion,

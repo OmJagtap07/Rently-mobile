@@ -1,0 +1,291 @@
+import 'dart:typed_data';
+
+import 'package:app/dashboards/landlord/landlord_billing_screen.dart';
+import 'package:app/services/billing_cycle_settings_repository.dart';
+import 'package:app/services/landlord_billing_ledger_repository.dart';
+import 'package:app/services/monthly_billing_repository.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  testWidgets('saves the PDF export instead of opening a share sheet', (
+    tester,
+  ) async {
+    String? savedName;
+    Uint8List? savedBytes;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LandlordBillingScreen(
+            monthlyBillingRepository: _MonthlyBillingRepository(),
+            ledgerRepository: _LedgerRepository(),
+            settingsRepository: _BillingSettingsRepository(),
+            initialDate: DateTime(2026, 12),
+            savePdfAs: ({required name, required bytes}) async {
+              savedName = name;
+              savedBytes = bytes;
+              return '/Downloads/$name.pdf';
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('billing-ledger-export-pdf')));
+    await tester.pumpAndSettle();
+
+    expect(savedName, 'rently-ledger-2026-12');
+    expect(savedBytes, isNotNull);
+    expect(String.fromCharCodes(savedBytes!.take(4)), '%PDF');
+    expect(find.text('PDF saved successfully.'), findsOneWidget);
+  });
+
+  testWidgets('saves filtered ledger rows as CSV', (tester) async {
+    tester.view.physicalSize = const Size(900, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    String? savedName;
+    String? savedCsv;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LandlordBillingScreen(
+            monthlyBillingRepository: _MonthlyBillingRepository(),
+            ledgerRepository: _LedgerRepository(
+              snapshot: _snapshotWithTwoTenants(),
+            ),
+            settingsRepository: _BillingSettingsRepository(),
+            initialDate: DateTime(2026, 12),
+            saveCsvAs: ({required name, required bytes}) async {
+              savedName = name;
+              savedCsv = String.fromCharCodes(bytes);
+              return '/Downloads/$name.csv';
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('billing-ledger-toggle-filters')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const Key('billing-ledger-tenant-filter')).last,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Asha · 101').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('billing-ledger-export-csv')));
+    await tester.pumpAndSettle();
+
+    expect(savedName, 'rently-ledger-2026-12');
+    expect(savedCsv, contains('Asha'));
+    expect(savedCsv, isNot(contains('Bina')));
+    expect(find.text('CSV saved successfully.'), findsOneWidget);
+  });
+
+  testWidgets('keeps ledger controls visible without a bottom overflow', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          appBar: AppBar(title: const Text('Portfolio')),
+          body: LandlordBillingScreen(
+            monthlyBillingRepository: _MonthlyBillingRepository(),
+            ledgerRepository: _LedgerRepository(),
+            settingsRepository: _BillingSettingsRepository(),
+            initialDate: DateTime(2026, 12),
+          ),
+          bottomNavigationBar: const SizedBox(height: 64),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Expected'), findsOneWidget);
+    expect(find.text('Collected'), findsOneWidget);
+    expect(find.byKey(const Key('billing-ledger-export-csv')), findsOneWidget);
+    expect(find.byKey(const Key('billing-ledger-export-pdf')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('filters are collapsed initially and can be expanded', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LandlordBillingScreen(
+            monthlyBillingRepository: _MonthlyBillingRepository(),
+            ledgerRepository: _LedgerRepository(),
+            settingsRepository: _BillingSettingsRepository(),
+            initialDate: DateTime(2026, 12),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const Key('billing-ledger-property-filter')),
+      findsNothing,
+    );
+    await tester.tap(find.byKey(const Key('billing-ledger-toggle-filters')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('billing-ledger-property-filter')),
+      findsWidgets,
+    );
+    expect(tester.takeException(), isNull);
+  });
+}
+
+class _LedgerRepository implements LandlordBillingLedgerRepository {
+  _LedgerRepository({
+    this.snapshot = const BillingLedgerSnapshot(
+      leases: [],
+      rentCharges: [],
+      paymentAttempts: [],
+      securityDeposits: [],
+      depositAttempts: [],
+    ),
+  });
+
+  final BillingLedgerSnapshot snapshot;
+
+  @override
+  Future<BillingLedgerSnapshot> load({
+    required DateTime startDate,
+    required DateTime endDate,
+  }) async => snapshot;
+
+  @override
+  Future<bool> sendReminder(String rentChargeId) async => true;
+}
+
+class _BillingSettingsRepository implements BillingCycleSettingsRepository {
+  @override
+  Future<BillingCycleSettings> load() async => BillingCycleSettings.defaults;
+
+  @override
+  Future<BillingCycleSettings> save({
+    required int draftDay,
+    required int sendDay,
+  }) async => BillingCycleSettings(
+    draftDay: draftDay,
+    sendDay: sendDay,
+    timeZone: 'Asia/Kolkata',
+    configured: true,
+  );
+}
+
+class _MonthlyBillingRepository implements MonthlyBillingRepository {
+  @override
+  Stream<List<BillingLease>> watchLandlordLeases() =>
+      Stream.value(const <BillingLease>[]);
+
+  @override
+  Stream<Map<String, RentChargeRecord>> watchChargesForMonth(
+    String billingMonth,
+  ) => Stream.value(const <String, RentChargeRecord>{});
+
+  @override
+  Future<String> saveDraft({
+    required BillingLease lease,
+    required String billingMonth,
+    required List<BillingLineItem> lineItems,
+    required Timestamp? expectedUpdatedAt,
+  }) async => 'charge-id';
+
+  @override
+  Future<FinalizedRentCharge> finalize(String rentChargeId) async =>
+      const FinalizedRentCharge(total: 0, dueDate: '2026-12-01');
+
+  @override
+  int calculateSubtotal(List<BillingLineItem> lineItems) =>
+      lineItems.fold(0, (total, item) => total + item.amount);
+}
+
+BillingLedgerSnapshot _snapshotWithTwoTenants() {
+  const firstLease = BillingLedgerLease(
+    id: 'lease-asha',
+    tenantId: 'tenant-asha',
+    propertyId: 'property-current',
+    unitId: 'unit-101',
+    tenantName: 'Asha',
+    propertyName: 'Lake House',
+    roomNumber: '101',
+    status: 'active',
+  );
+  const secondLease = BillingLedgerLease(
+    id: 'lease-bina',
+    tenantId: 'tenant-bina',
+    propertyId: 'property-current',
+    unitId: 'unit-102',
+    tenantName: 'Bina',
+    propertyName: 'Lake House',
+    roomNumber: '102',
+    status: 'active',
+  );
+  const firstLineItem = BillingLedgerLineItem(
+    type: 'rent',
+    label: 'Rent',
+    amountPaise: 100000,
+  );
+  const secondLineItem = BillingLedgerLineItem(
+    type: 'rent',
+    label: 'Rent',
+    amountPaise: 200000,
+  );
+
+  return BillingLedgerSnapshot(
+    leases: const [firstLease, secondLease],
+    rentCharges: [
+      BillingLedgerRentCharge(
+        id: 'charge-asha',
+        leaseId: firstLease.id,
+        tenantId: firstLease.tenantId,
+        propertyId: firstLease.propertyId,
+        unitId: firstLease.unitId,
+        billingMonth: '2026-12',
+        status: 'finalized',
+        lineItems: const [firstLineItem],
+        totalPaise: firstLineItem.amountPaise,
+        dueDate: '2026-12-25',
+        createdAt: DateTime(2026, 12, 1),
+      ),
+      BillingLedgerRentCharge(
+        id: 'charge-bina',
+        leaseId: secondLease.id,
+        tenantId: secondLease.tenantId,
+        propertyId: secondLease.propertyId,
+        unitId: secondLease.unitId,
+        billingMonth: '2026-12',
+        status: 'finalized',
+        lineItems: const [secondLineItem],
+        totalPaise: secondLineItem.amountPaise,
+        dueDate: '2026-12-25',
+        createdAt: DateTime(2026, 12, 1),
+      ),
+    ],
+    paymentAttempts: const [],
+    securityDeposits: const [],
+    depositAttempts: const [],
+  );
+}

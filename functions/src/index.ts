@@ -22,6 +22,7 @@ import {getMessaging} from "firebase-admin/messaging";
 import {
   deliverNotificationToDevice,
   deviceTokenDocumentId,
+  createRentChargeNotification,
   expandNotificationDeliveries,
   recoverNotificationDeliveries as recoverNotificationDeliveryTasks,
   resolveRentChargeLifecycleStatus,
@@ -29,12 +30,20 @@ import {
   run25thLandlordReminder,
 } from "./billing_notifications";
 import {
+  billingCycleDate,
+  billingMonthForCycleDate,
+  defaultBillingCycleSettings,
+  effectiveBillingCycleDay,
+  isValidBillingCycleSettings,
+} from "./billing_cycle";
+import {
   createCloudinaryGateway,
   createPaymentUploadHttpHandler,
   createPaymentUploadService,
   type CreateUpiPaymentInput,
   type PreparePaymentUploadInput,
   type PrepareSecurityDepositUploadInput,
+  type UndoPaymentReviewInput,
   type VerifyUpiPaymentInput,
 } from "./payment_upload";
 import {
@@ -65,6 +74,12 @@ import {
   incrementPropertyFinancialRevision,
   readPropertyFinancialRevision,
 } from "./financial_revision";
+import {
+  isValidIsoDateOnly,
+  isValidRentDueDay,
+  rentDueDateForBillingMonth,
+  resolveRentDueDay,
+} from "./rent_due_dates";
 
 if (!getApps().length) {
   initializeApp();
@@ -144,13 +159,22 @@ function propertyQrImageUploadUrl(request: CallableRequest): string {
 type UserRole = "landlord" | "tenant";
 
 /**
- * Throws when an authenticated caller does not have the required role claim.
- * @param {unknown} role Firebase custom role claim
+ * Throws when a caller's email is unverified or role claim is insufficient.
+ * @param {unknown} token Firebase ID token claims
  * @param {UserRole} expectedRole Required role for the callable
  * @return {void}
  */
-function requireRole(role: unknown, expectedRole: UserRole): void {
-  if (role !== expectedRole) {
+function requireRole(
+  token: Record<string, unknown>,
+  expectedRole: UserRole,
+): void {
+  if (token.email_verified !== true) {
+    throw new HttpsError(
+      "permission-denied",
+      "Verify your email address before using Rently.",
+    );
+  }
+  if (token.role !== expectedRole) {
     throw new HttpsError(
       "permission-denied",
       `Only ${expectedRole}s can perform this action.`,
@@ -175,6 +199,12 @@ export const completeOnboarding = onCall<CompleteOnboardingInput>(
       throw new HttpsError(
         "unauthenticated",
         "User must be authenticated to complete onboarding.",
+      );
+    }
+    if (request.auth.token.email_verified !== true) {
+      throw new HttpsError(
+        "permission-denied",
+        "Verify your email address before completing onboarding.",
       );
     }
 
@@ -248,6 +278,8 @@ export const completeOnboarding = onCall<CompleteOnboardingInput>(
       phone: phone.trim(),
       email,
       onboardingCompleted: true,
+      upiId: "",
+      upiPayeeName: "",
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     });
@@ -259,6 +291,95 @@ export const completeOnboarding = onCall<CompleteOnboardingInput>(
     };
   },
 );
+
+interface GetLandlordContactForTenantInput {
+  propertyId: string;
+}
+
+/**
+ * Returns an active tenant's landlord onboarding phone without exposing the
+ * landlord's private user document.
+ */
+export const getLandlordContactForTenant =
+  onCall<GetLandlordContactForTenantInput>(async (request) => {
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "User must be authenticated.");
+    }
+    requireRole(request.auth.token, "tenant");
+
+    const propertyId = request.data?.propertyId;
+    if (
+      typeof propertyId !== "string" ||
+      propertyId.trim().length === 0 ||
+      propertyId.trim().length > 1500
+    ) {
+      throw new HttpsError(
+        "invalid-argument",
+        "A valid propertyId is required.",
+      );
+    }
+
+    const tenantSnapshot = await db.collection("users")
+      .doc(request.auth.uid)
+      .get();
+    const activeLeaseId = tenantSnapshot.get("activeLeaseId");
+    if (typeof activeLeaseId !== "string" || activeLeaseId.length === 0) {
+      throw new HttpsError(
+        "permission-denied",
+        "An active lease is required to contact the landlord.",
+      );
+    }
+
+    const leaseSnapshot = await db.collection("leases")
+      .doc(activeLeaseId)
+      .get();
+    const lease = leaseSnapshot.data();
+    if (
+      !leaseSnapshot.exists ||
+      lease?.tenantId !== request.auth.uid ||
+      lease.status !== "active" ||
+      lease.propertyId !== propertyId.trim() ||
+      typeof lease.landlordId !== "string" ||
+      lease.landlordId.length === 0
+    ) {
+      throw new HttpsError(
+        "permission-denied",
+        "An active lease for this property is required.",
+      );
+    }
+
+    const [propertySnapshot, landlordSnapshot] = await Promise.all([
+      db.collection("properties").doc(propertyId.trim()).get(),
+      db.collection("users").doc(lease.landlordId).get(),
+    ]);
+    if (
+      !propertySnapshot.exists ||
+      propertySnapshot.get("landlordId") !== lease.landlordId ||
+      !landlordSnapshot.exists ||
+      landlordSnapshot.get("role") !== "landlord"
+    ) {
+      throw new HttpsError(
+        "failed-precondition",
+        "The landlord contact profile is unavailable.",
+      );
+    }
+
+    const phone = landlordSnapshot.get("phone");
+    const digits = typeof phone === "string" ? phone.replace(/\D/g, "") : "";
+    if (
+      typeof phone !== "string" ||
+      phone.trim().length > 32 ||
+      digits.length < 7 ||
+      digits.length > 15
+    ) {
+      throw new HttpsError(
+        "failed-precondition",
+        "The landlord has no valid onboarding phone number.",
+      );
+    }
+
+    return {phone: phone.trim()};
+  });
 
 interface ResolveJoinCodeInput {
   joinCode: string;
@@ -272,7 +393,7 @@ export const resolveJoinCode = onCall<ResolveJoinCodeInput>(async (request) => {
   if (!request.auth) {
     throw new HttpsError("unauthenticated", "User must be authenticated.");
   }
-  requireRole(request.auth.token.role, "tenant");
+  requireRole(request.auth.token, "tenant");
 
   const {joinCode} = request.data || {};
   if (!joinCode || typeof joinCode !== "string" || !joinCode.trim()) {
@@ -304,9 +425,89 @@ export const resolveJoinCode = onCall<ResolveJoinCodeInput>(async (request) => {
   };
 });
 
+interface JoinApplicationDetails {
+  fullName: string;
+  phoneNumber: string;
+  peopleStaying: string;
+  expectedMoveInDate: string;
+  occupation: "working_professional" | "student";
+  organizationName: string;
+}
+
+/**
+ * Validates tenant-provided application details before they are persisted.
+ * @param {unknown} value Untrusted details from the callable request
+ * @return {JoinApplicationDetails | undefined} Valid details, or undefined
+ * when optional details were omitted
+ */
+function validateJoinApplicationDetails(
+  value: unknown
+): JoinApplicationDetails | undefined {
+  if (value === undefined) return undefined;
+  const allowedFields = new Set([
+    "fullName",
+    "phoneNumber",
+    "peopleStaying",
+    "expectedMoveInDate",
+    "occupation",
+    "organizationName",
+  ]);
+  if (
+    !isRecord(value) ||
+    Object.keys(value).some((field) => !allowedFields.has(field))
+  ) {
+    throw new HttpsError(
+      "invalid-argument",
+      "Application details are invalid."
+    );
+  }
+
+  const fullName = value.fullName;
+  const phoneNumber = value.phoneNumber;
+  const peopleStaying = value.peopleStaying;
+  const expectedMoveInDate = value.expectedMoveInDate;
+  const occupation = value.occupation;
+  const organizationName = value.organizationName;
+  const parsedDate = typeof expectedMoveInDate === "string" ?
+    new Date(`${expectedMoveInDate}T00:00:00.000Z`) :
+    null;
+
+  if (
+    typeof fullName !== "string" ||
+    !fullName.trim() ||
+    fullName.trim().length > 100 ||
+    typeof phoneNumber !== "string" ||
+    !/^[0-9]{10}$/.test(phoneNumber) ||
+    typeof peopleStaying !== "string" ||
+    !["1", "2", "3", "4+"].includes(peopleStaying) ||
+    typeof expectedMoveInDate !== "string" ||
+    !parsedDate ||
+    Number.isNaN(parsedDate.getTime()) ||
+    parsedDate.toISOString().slice(0, 10) !== expectedMoveInDate ||
+    (occupation !== "working_professional" && occupation !== "student") ||
+    typeof organizationName !== "string" ||
+    organizationName.trim().length > 120
+  ) {
+    throw new HttpsError(
+      "invalid-argument",
+      "Check the contact details and application information."
+    );
+  }
+
+  return {
+    fullName: fullName.trim(),
+    phoneNumber,
+    peopleStaying,
+    expectedMoveInDate,
+    occupation,
+    organizationName: organizationName.trim(),
+  };
+}
+
 interface CreateJoinRequestInput {
   propertyId: string;
   message?: string;
+  applicationDetails?: unknown;
 }
 
 /**
@@ -318,13 +519,22 @@ export const createJoinRequest = onCall<CreateJoinRequestInput>(
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "User must be authenticated.");
     }
-    requireRole(request.auth.token.role, "tenant");
+    requireRole(request.auth.token, "tenant");
     const uid = request.auth.uid;
 
     const {propertyId, message} = request.data || {};
     if (!propertyId || typeof propertyId !== "string" || !propertyId.trim()) {
       throw new HttpsError("invalid-argument", "propertyId is required.");
     }
+    if (
+      message !== undefined &&
+      (typeof message !== "string" || message.trim().length > 1000)
+    ) {
+      throw new HttpsError("invalid-argument", "Application note is invalid.");
+    }
+    const applicationDetails = validateJoinApplicationDetails(
+      request.data?.applicationDetails
+    );
 
     const propertyRef = db.collection("properties").doc(propertyId.trim());
     const propertyDoc = await propertyRef.get();
@@ -361,6 +571,20 @@ export const createJoinRequest = onCall<CreateJoinRequestInput>(
       .get();
 
     if (!existingSnapshot.empty) {
+      if (applicationDetails) {
+        await existingSnapshot.docs[0].ref.update({
+          tenantName: applicationDetails.fullName,
+          tenantPhone: applicationDetails.phoneNumber,
+          message: typeof message === "string" ? message.trim() : "",
+          applicationDetails: {
+            peopleStaying: applicationDetails.peopleStaying,
+            expectedMoveInDate: applicationDetails.expectedMoveInDate,
+            occupation: applicationDetails.occupation,
+            organizationName: applicationDetails.organizationName,
+          },
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      }
       return {
         success: true,
         joinRequestId: existingSnapshot.docs[0].id,
@@ -382,14 +606,22 @@ export const createJoinRequest = onCall<CreateJoinRequestInput>(
 
     await newRequestRef.set({
       tenantId: uid,
-      tenantName: tenantData?.fullName || "",
-      tenantPhone: tenantData?.phone || "",
+      tenantName: applicationDetails?.fullName || tenantData?.fullName || "",
+      tenantPhone: applicationDetails?.phoneNumber || tenantData?.phone || "",
       tenantEmail: tenantData?.email || "",
       propertyId: propertyId.trim(),
       propertyName: propertyData?.name || "",
       landlordId,
       status: "pending",
       message: typeof message === "string" ? message.trim() : "",
+      ...(applicationDetails ? {
+        applicationDetails: {
+          peopleStaying: applicationDetails.peopleStaying,
+          expectedMoveInDate: applicationDetails.expectedMoveInDate,
+          occupation: applicationDetails.occupation,
+          organizationName: applicationDetails.organizationName,
+        },
+      } : {}),
       requestedAt: now,
       createdAt: now,
       updatedAt: now,
@@ -418,7 +650,7 @@ export const getPendingRequestAvailability =
         "User must be authenticated."
       );
     }
-    requireRole(request.auth.token.role, "tenant");
+    requireRole(request.auth.token, "tenant");
 
     const {propertyId} = request.data || {};
     if (!propertyId || typeof propertyId !== "string" || !propertyId.trim()) {
@@ -460,7 +692,6 @@ interface AcceptJoinRequestInput {
   joinRequestId: string;
   unitId: string;
   joiningDate?: string;
-  securityDepositRequiredPaise: number;
 }
 
 /**
@@ -472,14 +703,13 @@ export const acceptJoinRequest = onCall<AcceptJoinRequestInput>(
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "User must be authenticated.");
     }
-    requireRole(request.auth.token.role, "landlord");
+    requireRole(request.auth.token, "landlord");
     const uid = request.auth.uid;
 
     const {
       joinRequestId,
       unitId,
       joiningDate,
-      securityDepositRequiredPaise,
     } = request.data || {};
     if (!joinRequestId || typeof joinRequestId !== "string") {
       throw new HttpsError("invalid-argument", "joinRequestId is required.");
@@ -487,25 +717,17 @@ export const acceptJoinRequest = onCall<AcceptJoinRequestInput>(
     if (!unitId || typeof unitId !== "string") {
       throw new HttpsError("invalid-argument", "unitId is required.");
     }
-    if (
-      typeof securityDepositRequiredPaise !== "number" ||
-      !Number.isSafeInteger(securityDepositRequiredPaise) ||
-      securityDepositRequiredPaise < 0
-    ) {
-      throw new HttpsError(
-        "invalid-argument",
-        "securityDepositRequiredPaise must be a non-negative integer in paise.",
-      );
-    }
-
-    let resolvedJoiningDate = new Date().toISOString().split("T")[0];
-    if (
-      joiningDate &&
-      typeof joiningDate === "string" &&
-      /^\d{4}-\d{2}-\d{2}$/.test(joiningDate)
-    ) {
+    let resolvedJoiningDate = new Date().toISOString().slice(0, 10);
+    if (joiningDate !== undefined) {
+      if (!isValidIsoDateOnly(joiningDate)) {
+        throw new HttpsError(
+          "invalid-argument",
+          "joiningDate must be a valid YYYY-MM-DD date.",
+        );
+      }
       resolvedJoiningDate = joiningDate;
     }
+    const rentDueDay = Number(resolvedJoiningDate.slice(8, 10));
 
     return await db.runTransaction(async (transaction) => {
       const requestRef = db
@@ -548,6 +770,18 @@ export const acceptJoinRequest = onCall<AcceptJoinRequestInput>(
       }
       if (unitData?.status !== "vacant") {
         throw new HttpsError("failed-precondition", "Unit is not vacant.");
+      }
+      const securityDepositRequiredPaise =
+        unitData.securityDepositRequiredPaise ?? 0;
+      if (
+        typeof securityDepositRequiredPaise !== "number" ||
+        !Number.isSafeInteger(securityDepositRequiredPaise) ||
+        securityDepositRequiredPaise < 0
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Unit security deposit is invalid.",
+        );
       }
 
       // Check tenant's activeLeaseId inside transaction
@@ -593,11 +827,13 @@ export const acceptJoinRequest = onCall<AcceptJoinRequestInput>(
         unitId: unitId.trim(),
         roomNumber: unitData.roomNumber || "",
         joiningDate: resolvedJoiningDate,
+        rentDueDay,
         currentBaseRent: unitData.baseRent || 0,
         status: "active",
         createdAt: now,
         updatedAt: now,
       });
+
       transaction.create(depositRef, {
         leaseId: newLeaseRef.id,
         tenantId,
@@ -647,6 +883,67 @@ export const acceptJoinRequest = onCall<AcceptJoinRequestInput>(
         leaseId: newLeaseRef.id,
         autoRejectedCount,
       };
+    });
+  },
+);
+
+interface UpdateLeaseRentDueDayInput {
+  leaseId: string;
+  rentDueDay: number;
+}
+
+export const updateLeaseRentDueDay = onCall<UpdateLeaseRentDueDayInput>(
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "User must be authenticated.");
+    }
+    requireRole(request.auth.token, "landlord");
+    const uid = request.auth.uid;
+
+    const input: unknown = request.data;
+    if (
+      !isRecord(input) ||
+      Object.keys(input).some((field) =>
+        field !== "leaseId" && field !== "rentDueDay"
+      ) ||
+      typeof input.leaseId !== "string" ||
+      !input.leaseId.trim() ||
+      input.leaseId.includes("/") ||
+      !isValidRentDueDay(input.rentDueDay)
+    ) {
+      throw new HttpsError(
+        "invalid-argument",
+        "A lease ID and rent due day from 1 through 31 are required.",
+      );
+    }
+
+    const leaseRef = db.collection("leases").doc(input.leaseId.trim());
+    return await db.runTransaction(async (transaction) => {
+      const leaseDoc = await transaction.get(leaseRef);
+      if (!leaseDoc.exists) {
+        throw new HttpsError("not-found", "Lease document not found.");
+      }
+
+      const lease = leaseDoc.data()!;
+      if (lease.landlordId !== uid) {
+        throw new HttpsError(
+          "permission-denied",
+          "Only the owning landlord can change this rent due day.",
+        );
+      }
+      if (lease.status !== "active") {
+        throw new HttpsError(
+          "failed-precondition",
+          "The rent due day can only be changed for an active lease.",
+        );
+      }
+      if (lease.rentDueDay !== input.rentDueDay) {
+        transaction.update(leaseRef, {
+          rentDueDay: input.rentDueDay,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      }
+      return {success: true, rentDueDay: input.rentDueDay};
     });
   },
 );
@@ -909,6 +1206,7 @@ function parseExpectedDraftUpdatedAt(value: unknown): Timestamp | null {
  * @param {Record<string, unknown>} existing Existing rent-charge data
  * @param {Record<string, string>} lease Lease-derived relationship identifiers
  * @param {string} billingMonth Requested billing month
+ * @param {string} dueDate Expected lease-derived due date
  * @param {RentChargeLineItem[]} lineItems Validated request line items
  * @param {number} subtotal Server-calculated subtotal
  * @return {boolean} Whether the existing draft is an identical retry
@@ -917,6 +1215,7 @@ function matchesRentChargeDraft(
   existing: Record<string, unknown>,
   lease: Record<string, string>,
   billingMonth: string,
+  dueDate: string,
   lineItems: RentChargeLineItem[],
   subtotal: number
 ): boolean {
@@ -933,7 +1232,7 @@ function matchesRentChargeDraft(
     existing.lateFineTotal === 0 &&
     existing.adjustmentTotal === 0 &&
     existing.total === subtotal &&
-    existing.dueDate === `${billingMonth}-10`
+    existing.dueDate === dueDate
   );
 }
 
@@ -945,7 +1244,7 @@ export const saveRentChargeDraft = onCall<SaveRentChargeDraftInput>(
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "User must be authenticated.");
     }
-    requireRole(request.auth.token.role, "landlord");
+    requireRole(request.auth.token, "landlord");
 
     const input: unknown = request.data;
     const allowedFields = new Set([
@@ -1008,6 +1307,18 @@ export const saveRentChargeDraft = onCall<SaveRentChargeDraftInput>(
         throw new HttpsError(
           "failed-precondition",
           "This lease is no longer active. Draft editing is unavailable.",
+        );
+      }
+
+      const dueDay = resolveRentDueDay(
+        leaseData.joiningDate,
+        leaseData.rentDueDay,
+      );
+      const dueDate = rentDueDateForBillingMonth(billingMonth, dueDay);
+      if (!dueDay || !dueDate) {
+        throw new HttpsError(
+          "failed-precondition",
+          "The active lease has an invalid rent due day or joining date.",
         );
       }
 
@@ -1096,6 +1407,7 @@ export const saveRentChargeDraft = onCall<SaveRentChargeDraftInput>(
               existing,
               leaseForComparison,
               billingMonth,
+              dueDate,
               lineItems,
               subtotal,
             )
@@ -1127,6 +1439,7 @@ export const saveRentChargeDraft = onCall<SaveRentChargeDraftInput>(
           lineItems,
           subtotal,
           total: subtotal,
+          dueDate,
           updatedAt: FieldValue.serverTimestamp(),
         });
       } else {
@@ -1151,7 +1464,7 @@ export const saveRentChargeDraft = onCall<SaveRentChargeDraftInput>(
           lateFineTotal: 0,
           adjustmentTotal: 0,
           total: subtotal,
-          dueDate: `${billingMonth}-10`,
+          dueDate,
           createdAt: now,
           updatedAt: now,
         });
@@ -1171,14 +1484,193 @@ export const saveRentChargeDraft = onCall<SaveRentChargeDraftInput>(
 /**
  * Finalizes a landlord-owned draft after validating its linked active tenancy.
  */
+async function finalizeRentChargeForLandlord(
+  uid: string,
+  rentChargeId: string,
+  asOfDate: string,
+  skipIfNoLongerDraft = false,
+): Promise<{
+  success: true;
+  rentChargeId: string;
+  dueDate?: string;
+  total?: number;
+  skipped?: boolean;
+}> {
+  const rentChargeRef = db.collection("rentCharges").doc(rentChargeId);
+  return db.runTransaction(async (transaction) => {
+    const rentChargeDoc = await transaction.get(rentChargeRef);
+    if (!rentChargeDoc.exists) {
+      throw new HttpsError("not-found", "Rent charge not found.");
+    }
+
+    const rentCharge = rentChargeDoc.data()!;
+    if (rentCharge.landlordId !== uid) {
+      throw new HttpsError(
+        "permission-denied",
+        "Only the owning landlord can finalize this rent charge.",
+      );
+    }
+    if (rentCharge.status !== "draft") {
+      if (skipIfNoLongerDraft) {
+        return {success: true, rentChargeId, skipped: true};
+      }
+      throw new HttpsError(
+        "failed-precondition",
+        "Rent charge is not a draft.",
+      );
+    }
+
+    const {leaseId, tenantId, propertyId, unitId, billingMonth} = rentCharge;
+    if (
+      typeof leaseId !== "string" ||
+      !leaseId ||
+      typeof tenantId !== "string" ||
+      !tenantId ||
+      typeof propertyId !== "string" ||
+      !propertyId ||
+      typeof unitId !== "string" ||
+      !unitId
+    ) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Draft bill is missing a valid lease relationship.",
+      );
+    }
+    if (!isBillingMonth(billingMonth)) {
+      throw new HttpsError(
+        "invalid-argument",
+        "billingMonth must be a valid YYYY-MM value.",
+      );
+    }
+    if (rentChargeRef.id !== `${leaseId}_${billingMonth}`) {
+      throw new HttpsError(
+        "invalid-argument",
+        "Rent charge ID must match its lease and billing month.",
+      );
+    }
+
+    const [leaseDoc, tenantDoc, propertyDoc, unitDoc] = await Promise.all([
+      transaction.get(db.collection("leases").doc(leaseId)),
+      transaction.get(db.collection("users").doc(tenantId)),
+      transaction.get(db.collection("properties").doc(propertyId)),
+      transaction.get(db.collection("units").doc(unitId)),
+    ]);
+    if (!leaseDoc.exists) {
+      throw new HttpsError("not-found", "Referenced lease not found.");
+    }
+    if (!tenantDoc.exists) {
+      throw new HttpsError("not-found", "Referenced tenant not found.");
+    }
+    if (!propertyDoc.exists) {
+      throw new HttpsError("not-found", "Referenced property not found.");
+    }
+    if (!unitDoc.exists) {
+      throw new HttpsError("not-found", "Referenced unit not found.");
+    }
+
+    const lease = leaseDoc.data()!;
+    const tenant = tenantDoc.data()!;
+    const property = propertyDoc.data()!;
+    const unit = unitDoc.data()!;
+    if (
+      lease.status !== "active" ||
+      lease.landlordId !== uid ||
+      lease.tenantId !== tenantId ||
+      lease.propertyId !== propertyId ||
+      lease.unitId !== unitId ||
+      tenant.role !== "tenant" ||
+      tenant.activeLeaseId !== leaseDoc.id ||
+      property.landlordId !== uid ||
+      unit.landlordId !== uid ||
+      unit.propertyId !== propertyId ||
+      unit.status !== "occupied" ||
+      unit.currentLeaseId !== leaseDoc.id
+    ) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Draft bill references do not match an active lease.",
+      );
+    }
+
+    const {subtotal} = calculateLineItemsSubtotal(rentCharge.lineItems);
+    if (
+      !Number.isSafeInteger(rentCharge.subtotal) ||
+      rentCharge.subtotal !== subtotal ||
+      !Number.isSafeInteger(rentCharge.total) ||
+      rentCharge.total !== subtotal ||
+      rentCharge.lateFineTotal !== 0 ||
+      rentCharge.adjustmentTotal !== 0
+    ) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Draft bill totals do not match its line items.",
+      );
+    }
+
+    const dueDay = resolveRentDueDay(lease.joiningDate, lease.rentDueDay);
+    const dueDate = rentDueDateForBillingMonth(billingMonth, dueDay);
+    if (!dueDay || !dueDate) {
+      throw new HttpsError(
+        "failed-precondition",
+        "The active lease has an invalid rent due day or joining date.",
+      );
+    }
+
+    const lifecycleStatus = resolveRentChargeLifecycleStatus(dueDate, asOfDate);
+    const billNotification = createRentChargeNotification(
+      rentChargeRef.id,
+      tenantId,
+      billingMonth,
+      subtotal,
+      lifecycleStatus,
+    );
+    const notificationRef = db.collection("notifications")
+      .doc(billNotification.notificationId);
+    const deliveryRef = db.collection("notificationDeliveries")
+      .doc(billNotification.notificationId);
+    const [notificationDoc, deliveryDoc] = await Promise.all([
+      transaction.get(notificationRef),
+      transaction.get(deliveryRef),
+    ]);
+
+    const now = FieldValue.serverTimestamp();
+    incrementPropertyFinancialRevision(
+      transaction,
+      db.collection("properties").doc(propertyId),
+      propertyDoc,
+      propertyId,
+    );
+    transaction.update(rentChargeRef, {
+      status: lifecycleStatus,
+      finalizedAt: now,
+      finalizedBy: uid,
+      dueDate,
+      total: subtotal,
+      updatedAt: now,
+    });
+    if (!notificationDoc.exists) {
+      transaction.create(notificationRef, billNotification.notification);
+    }
+    if (!deliveryDoc.exists) {
+      transaction.create(deliveryRef, billNotification.delivery);
+    }
+
+    return {
+      success: true,
+      rentChargeId: rentChargeRef.id,
+      dueDate,
+      total: subtotal,
+    };
+  });
+}
+
 export const finalizeRentCharge = onCall<FinalizeRentChargeInput>(
   async (request) => {
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "User must be authenticated.");
     }
-    requireRole(request.auth.token.role, "landlord");
+    requireRole(request.auth.token, "landlord");
 
-    const uid = request.auth.uid;
     const {rentChargeId} = request.data || {};
     if (
       typeof rentChargeId !== "string" ||
@@ -1187,150 +1679,397 @@ export const finalizeRentCharge = onCall<FinalizeRentChargeInput>(
     ) {
       throw new HttpsError("invalid-argument", "rentChargeId is required.");
     }
+    return finalizeRentChargeForLandlord(
+      request.auth.uid,
+      rentChargeId.trim(),
+      new Date().toISOString().slice(0, 10),
+    );
+  },
+);
 
-    const rentChargeRef = db.collection("rentCharges").doc(rentChargeId.trim());
-    return await db.runTransaction(async (transaction) => {
-      const rentChargeDoc = await transaction.get(rentChargeRef);
-      if (!rentChargeDoc.exists) {
-        throw new HttpsError("not-found", "Rent charge not found.");
+interface BillingCycleSettingsInput {
+  draftDay: number;
+  sendDay: number;
+}
+
+export const getLandlordBillingCycleSettings = onCall(async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "User must be authenticated.");
+  }
+  requireRole(request.auth.token, "landlord");
+  const settingsSnapshot = await db
+    .collection("landlordBillingSettings")
+    .doc(request.auth.uid)
+    .get();
+  if (!settingsSnapshot.exists) {
+    return {
+      ...defaultBillingCycleSettings,
+      configured: false,
+    };
+  }
+  const settings = settingsSnapshot.data()!;
+  if (
+    settings.landlordId !== request.auth.uid ||
+    settings.timeZone !== defaultBillingCycleSettings.timeZone ||
+    !isValidBillingCycleSettings(settings)
+  ) {
+    throw new HttpsError(
+      "failed-precondition",
+      "Stored billing-cycle settings are invalid.",
+    );
+  }
+  return {
+    draftDay: settings.draftDay,
+    sendDay: settings.sendDay,
+    timeZone: defaultBillingCycleSettings.timeZone,
+    configured: true,
+  };
+});
+
+export const saveLandlordBillingCycleSettings =
+  onCall<BillingCycleSettingsInput>(async (request) => {
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "User must be authenticated.");
+    }
+    requireRole(request.auth.token, "landlord");
+    const input: unknown = request.data;
+    if (
+      !isRecord(input) ||
+      Object.keys(input).length !== 2 ||
+      !Object.prototype.hasOwnProperty.call(input, "draftDay") ||
+      !Object.prototype.hasOwnProperty.call(input, "sendDay") ||
+      !isValidBillingCycleSettings(input)
+    ) {
+      throw new HttpsError(
+        "invalid-argument",
+        "Draft and send days must be whole calendar days from 1 to 31.",
+      );
+    }
+
+    await db.collection("landlordBillingSettings").doc(request.auth.uid).set({
+      landlordId: request.auth.uid,
+      draftDay: input.draftDay,
+      sendDay: input.sendDay,
+      timeZone: defaultBillingCycleSettings.timeZone,
+      updatedAt: FieldValue.serverTimestamp(),
+      updatedBy: request.auth.uid,
+    });
+    return {
+      success: true,
+      draftDay: input.draftDay,
+      sendDay: input.sendDay,
+      timeZone: defaultBillingCycleSettings.timeZone,
+      configured: true,
+    };
+  });
+
+async function createScheduledRentDraft(
+  landlordId: string,
+  leaseId: string,
+  billingMonth: string,
+): Promise<boolean> {
+  const leaseRef = db.collection("leases").doc(leaseId);
+  const chargeRef = db.collection("rentCharges").doc(
+    `${leaseId}_${billingMonth}`,
+  );
+  return db.runTransaction(async (transaction) => {
+    const [leaseSnapshot, chargeSnapshot] = await Promise.all([
+      transaction.get(leaseRef),
+      transaction.get(chargeRef),
+    ]);
+    if (!leaseSnapshot.exists || chargeSnapshot.exists) return false;
+    const lease = leaseSnapshot.data()!;
+    if (
+      lease.status !== "active" ||
+      lease.landlordId !== landlordId
+    ) {
+      return false;
+    }
+    if (
+      typeof lease.tenantId !== "string" ||
+      !lease.tenantId ||
+      typeof lease.propertyId !== "string" ||
+      !lease.propertyId ||
+      typeof lease.unitId !== "string" ||
+      !lease.unitId ||
+      !Number.isSafeInteger(lease.currentBaseRent) ||
+      lease.currentBaseRent < 0
+    ) {
+      throw new Error(`Active lease ${leaseSnapshot.id} is incomplete.`);
+    }
+
+    const [tenantSnapshot, propertySnapshot, unitSnapshot] = await Promise.all([
+      transaction.get(db.collection("users").doc(lease.tenantId)),
+      transaction.get(db.collection("properties").doc(lease.propertyId)),
+      transaction.get(db.collection("units").doc(lease.unitId)),
+    ]);
+    if (
+      !tenantSnapshot.exists ||
+      !propertySnapshot.exists ||
+      !unitSnapshot.exists
+    ) {
+      throw new Error(
+        `Active lease ${leaseSnapshot.id} has a missing linked record.`,
+      );
+    }
+    const tenant = tenantSnapshot.data()!;
+    const property = propertySnapshot.data()!;
+    const unit = unitSnapshot.data()!;
+    if (
+      tenant.role !== "tenant" ||
+      tenant.activeLeaseId !== leaseSnapshot.id ||
+      property.landlordId !== landlordId ||
+      unit.landlordId !== landlordId ||
+      unit.propertyId !== lease.propertyId ||
+      unit.status !== "occupied" ||
+      unit.currentLeaseId !== leaseSnapshot.id
+    ) {
+      throw new Error(
+        `Active lease ${leaseSnapshot.id} has inconsistent linked records.`,
+      );
+    }
+
+    const dueDay = resolveRentDueDay(lease.joiningDate, lease.rentDueDay);
+    const dueDate = rentDueDateForBillingMonth(billingMonth, dueDay);
+    if (!dueDay || !dueDate) {
+      throw new HttpsError(
+        "failed-precondition",
+        `Lease ${leaseSnapshot.id} has an invalid rent due day.`,
+      );
+    }
+    const subtotal = lease.currentBaseRent as number;
+    const now = FieldValue.serverTimestamp();
+    incrementPropertyFinancialRevision(
+      transaction,
+      db.collection("properties").doc(lease.propertyId),
+      propertySnapshot,
+      lease.propertyId,
+    );
+    transaction.create(chargeRef, {
+      status: "draft",
+      leaseId: leaseSnapshot.id,
+      landlordId,
+      tenantId: lease.tenantId,
+      propertyId: lease.propertyId,
+      unitId: lease.unitId,
+      billingMonth,
+      lineItems: [{type: "rent", label: "Rent", amount: subtotal}],
+      subtotal,
+      lateFineTotal: 0,
+      adjustmentTotal: 0,
+      total: subtotal,
+      dueDate,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: "billing_cycle",
+    });
+    return true;
+  });
+}
+
+async function runConfiguredBillingCycle(scheduleTime: string): Promise<void> {
+  const date = billingCycleDate(scheduleTime);
+  const currentMonth = billingMonthForCycleDate(date, 0);
+  const nextMonth = billingMonthForCycleDate(date, 1);
+  const settingsSnapshot = await db.collection("landlordBillingSettings").get();
+
+  for (const settingsDocument of settingsSnapshot.docs) {
+    const settings = settingsDocument.data();
+    if (
+      settings.landlordId !== settingsDocument.id ||
+      settings.timeZone !== defaultBillingCycleSettings.timeZone ||
+      !isValidBillingCycleSettings(settings)
+    ) {
+      throw new Error(
+        `Invalid billing-cycle settings for ${settingsDocument.id}.`,
+      );
+    }
+    const landlordId = settingsDocument.id;
+    const draftToday =
+      date.day === effectiveBillingCycleDay(settings.draftDay, currentMonth);
+    const sendToday =
+      date.day === effectiveBillingCycleDay(settings.sendDay, currentMonth);
+
+    if (draftToday) {
+      const leases = await db.collection("leases")
+        .where("landlordId", "==", landlordId)
+        .where("status", "==", "active")
+        .get();
+      for (const lease of leases.docs) {
+        await createScheduledRentDraft(landlordId, lease.id, nextMonth);
+      }
+    }
+
+    if (sendToday) {
+      const activeLeases = await db.collection("leases")
+        .where("landlordId", "==", landlordId)
+        .where("status", "==", "active")
+        .get();
+      for (const lease of activeLeases.docs) {
+        await createScheduledRentDraft(landlordId, lease.id, currentMonth);
       }
 
-      const rentCharge = rentChargeDoc.data()!;
-      if (rentCharge.landlordId !== uid) {
+      const drafts = await db.collection("rentCharges")
+        .where("landlordId", "==", landlordId)
+        .where("billingMonth", "==", currentMonth)
+        .where("status", "==", "draft")
+        .get();
+      const localDate = `${date.year.toString().padStart(4, "0")}-` +
+        `${date.month.toString().padStart(2, "0")}-` +
+        `${date.day.toString().padStart(2, "0")}`;
+      for (const draft of drafts.docs) {
+        await finalizeRentChargeForLandlord(
+          landlordId,
+          draft.id,
+          localDate,
+          true,
+        );
+      }
+    }
+  }
+}
+
+interface SendRentReminderInput {
+  rentChargeId: string;
+}
+
+export const sendRentReminder = onCall<SendRentReminderInput>(
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "User must be authenticated.");
+    }
+    requireRole(request.auth.token, "landlord");
+    const rentChargeId = request.data?.rentChargeId;
+    if (
+      typeof rentChargeId !== "string" ||
+      !rentChargeId.trim() ||
+      rentChargeId.includes("/")
+    ) {
+      throw new HttpsError("invalid-argument", "rentChargeId is required.");
+    }
+    const uid = request.auth.uid;
+    const chargeRef = db.collection("rentCharges").doc(rentChargeId.trim());
+    const nowMillis = Date.now();
+    const localDate = billingCycleDate(new Date(nowMillis).toISOString());
+    const today = `${localDate.year.toString().padStart(4, "0")}-` +
+      `${localDate.month.toString().padStart(2, "0")}-` +
+      `${localDate.day.toString().padStart(2, "0")}`;
+
+    return db.runTransaction(async (transaction) => {
+      const chargeSnapshot = await transaction.get(chargeRef);
+      if (!chargeSnapshot.exists) {
+        throw new HttpsError("not-found", "Rent bill not found.");
+      }
+      const charge = chargeSnapshot.data()!;
+      if (charge.landlordId !== uid) {
         throw new HttpsError(
           "permission-denied",
-          "Only the owning landlord can finalize this rent charge.",
+          "Only the owning landlord can send this reminder.",
         );
       }
-      if (rentCharge.status !== "draft") {
-        throw new HttpsError(
-          "failed-precondition",
-          "Rent charge is not a draft.",
-        );
-      }
-
-      const {leaseId, tenantId, propertyId, unitId, billingMonth} =
-        rentCharge;
       if (
-        typeof leaseId !== "string" ||
-        !leaseId ||
-        typeof tenantId !== "string" ||
-        !tenantId ||
-        typeof propertyId !== "string" ||
-        !propertyId ||
-        typeof unitId !== "string" ||
-        !unitId
+        charge.status !== "overdue" ||
+        typeof charge.dueDate !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(charge.dueDate) ||
+        charge.dueDate >= today ||
+        typeof charge.tenantId !== "string" ||
+        typeof charge.leaseId !== "string" ||
+        typeof charge.propertyId !== "string"
       ) {
         throw new HttpsError(
           "failed-precondition",
-          "Draft bill is missing a valid lease relationship.",
-        );
-      }
-      if (!isBillingMonth(billingMonth)) {
-        throw new HttpsError(
-          "invalid-argument",
-          "billingMonth must be a valid YYYY-MM value.",
-        );
-      }
-      if (rentChargeRef.id !== `${leaseId}_${billingMonth}`) {
-        throw new HttpsError(
-          "invalid-argument",
-          "Rent charge ID must match its lease and billing month.",
+          "Reminders can only be sent for overdue bills.",
         );
       }
 
-      const [leaseDoc, tenantDoc, propertyDoc, unitDoc] = await Promise.all([
-        transaction.get(db.collection("leases").doc(leaseId)),
-        transaction.get(db.collection("users").doc(tenantId)),
-        transaction.get(db.collection("properties").doc(propertyId)),
-        transaction.get(db.collection("units").doc(unitId)),
-      ]);
-      if (!leaseDoc.exists) {
-        throw new HttpsError("not-found", "Referenced lease not found.");
-      }
-      if (!tenantDoc.exists) {
-        throw new HttpsError("not-found", "Referenced tenant not found.");
-      }
-      if (!propertyDoc.exists) {
-        throw new HttpsError("not-found", "Referenced property not found.");
-      }
-      if (!unitDoc.exists) {
-        throw new HttpsError("not-found", "Referenced unit not found.");
-      }
-
-      const lease = leaseDoc.data()!;
-      const tenant = tenantDoc.data()!;
-      const property = propertyDoc.data()!;
-      const unit = unitDoc.data()!;
+      const [leaseSnapshot, tenantSnapshot, propertySnapshot] =
+        await Promise.all([
+          transaction.get(db.collection("leases").doc(charge.leaseId)),
+          transaction.get(db.collection("users").doc(charge.tenantId)),
+          transaction.get(db.collection("properties").doc(charge.propertyId)),
+        ]);
       if (
-        lease.status !== "active" ||
+        !leaseSnapshot.exists ||
+        !tenantSnapshot.exists ||
+        !propertySnapshot.exists
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Rent bill ownership records are incomplete.",
+        );
+      }
+      const lease = leaseSnapshot.data()!;
+      const tenant = tenantSnapshot.data()!;
+      const property = propertySnapshot.data()!;
+      if (
         lease.landlordId !== uid ||
-        lease.tenantId !== tenantId ||
-        lease.propertyId !== propertyId ||
-        lease.unitId !== unitId ||
+        lease.tenantId !== charge.tenantId ||
+        lease.propertyId !== charge.propertyId ||
+        lease.status !== "active" ||
         tenant.role !== "tenant" ||
-        tenant.activeLeaseId !== leaseDoc.id ||
-        property.landlordId !== uid ||
-        unit.landlordId !== uid ||
-        unit.propertyId !== propertyId ||
-        unit.status !== "occupied" ||
-        unit.currentLeaseId !== leaseDoc.id
+        property.landlordId !== uid
       ) {
         throw new HttpsError(
           "failed-precondition",
-          "Draft bill references do not match an active lease.",
+          "Rent bill ownership records are inconsistent.",
         );
       }
 
-      const {subtotal} = calculateLineItemsSubtotal(rentCharge.lineItems);
+      const notificationId = `overdue_rent_reminder_${createHash("sha256")
+        .update(`${chargeRef.id}\0${today}`)
+        .digest("hex")}`;
+      const notificationRef = db.collection("notifications")
+        .doc(notificationId);
+      const deliveryRef = db.collection("notificationDeliveries")
+        .doc(notificationId);
+      const [notificationSnapshot, deliverySnapshot] = await Promise.all([
+        transaction.get(notificationRef),
+        transaction.get(deliveryRef),
+      ]);
+      if (notificationSnapshot.exists && deliverySnapshot.exists) {
+        return {success: true, sent: true, alreadySentToday: true};
+      }
+
+      const lastReminderAt = charge.lastReminderAt;
+      if (lastReminderAt != null && !(lastReminderAt instanceof Timestamp)) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Rent bill reminder history is invalid.",
+        );
+      }
       if (
-        !Number.isSafeInteger(rentCharge.subtotal) ||
-        rentCharge.subtotal !== subtotal ||
-        !Number.isSafeInteger(rentCharge.total) ||
-        rentCharge.total !== subtotal ||
-        rentCharge.lateFineTotal !== 0 ||
-        rentCharge.adjustmentTotal !== 0
+        lastReminderAt instanceof Timestamp &&
+        nowMillis - lastReminderAt.toMillis() < 24 * 60 * 60 * 1000
       ) {
-        throw new HttpsError(
-          "failed-precondition",
-          "Draft bill totals do not match its line items.",
-        );
+        return {success: true, sent: false, alreadySentToday: false};
       }
 
-      const dueDate = `${billingMonth}-10`;
-      if (rentCharge.dueDate !== dueDate) {
-        throw new HttpsError(
-          "failed-precondition",
-          "Draft dueDate must be the 10th of its billing month.",
-        );
-      }
-
-      const now = FieldValue.serverTimestamp();
-      const lifecycleStatus = resolveRentChargeLifecycleStatus(
-        dueDate,
-        new Date().toISOString().slice(0, 10),
-      );
-      incrementPropertyFinancialRevision(
-        transaction,
-        db.collection("properties").doc(propertyId),
-        propertyDoc,
-        propertyId
-      );
-      transaction.update(rentChargeRef, {
-        status: lifecycleStatus,
-        finalizedAt: now,
-        finalizedBy: uid,
-        dueDate,
-        total: subtotal,
-        updatedAt: now,
-      });
-
-      return {
-        success: true,
-        rentChargeId: rentChargeRef.id,
-        dueDate,
-        total: subtotal,
+      const notification = {
+        recipientId: charge.tenantId,
+        role: "tenant",
+        type: "overdue_rent",
+        relatedEntity: {type: "rentCharge", id: chargeRef.id},
+        title: "Rent bill reminder",
+        body: `Your ${charge.billingMonth} rent bill is overdue.`,
+        read: false,
+        createdAt: FieldValue.serverTimestamp(),
       };
+      transaction.update(chargeRef, {
+        lastReminderAt: Timestamp.fromMillis(nowMillis),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      if (!notificationSnapshot.exists) {
+        transaction.create(notificationRef, notification);
+      }
+      if (!deliverySnapshot.exists) {
+        transaction.create(deliveryRef, {
+          notificationId,
+          recipientId: charge.tenantId,
+          status: "pending",
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      }
+      return {success: true, sent: true, alreadySentToday: false};
     });
   },
 );
@@ -1349,7 +2088,7 @@ export const applyAdjustment = onCall<ApplyAdjustmentInput>(async (request) => {
   if (!request.auth) {
     throw new HttpsError("unauthenticated", "User must be authenticated.");
   }
-  requireRole(request.auth.token.role, "landlord");
+  requireRole(request.auth.token, "landlord");
 
   const uid = request.auth.uid;
   const {rentChargeId, amount, reason, idempotencyKey} = request.data || {};
@@ -2050,7 +2789,7 @@ export const createExpense = onCall<Record<string, unknown>>(
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "User must be authenticated.");
     }
-    requireRole(request.auth.token.role, "landlord");
+    requireRole(request.auth.token, "landlord");
 
     const uid = request.auth.uid;
     const input = parseCreateExpenseInput(request.data);
@@ -2328,7 +3067,7 @@ export const correctExpense = onCall<Record<string, unknown>>(
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "User must be authenticated.");
     }
-    requireRole(request.auth.token.role, "landlord");
+    requireRole(request.auth.token, "landlord");
     const input = parseExpenseMutationInput(request.data, "correction");
     return await applyExpenseMutation(request.auth.uid, "correction", input);
   }
@@ -2340,7 +3079,7 @@ export const archiveExpense = onCall<Record<string, unknown>>(
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "User must be authenticated.");
     }
-    requireRole(request.auth.token.role, "landlord");
+    requireRole(request.auth.token, "landlord");
     const input = parseExpenseMutationInput(request.data, "archive");
     return await applyExpenseMutation(request.auth.uid, "archive", input);
   }
@@ -2352,7 +3091,7 @@ export const unarchiveExpense = onCall<Record<string, unknown>>(
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "User must be authenticated.");
     }
-    requireRole(request.auth.token.role, "landlord");
+    requireRole(request.auth.token, "landlord");
     const input = parseExpenseMutationInput(request.data, "unarchive");
     return await applyExpenseMutation(request.auth.uid, "unarchive", input);
   }
@@ -2482,7 +3221,7 @@ export const preparePaymentProofUpload = onCall<PreparePaymentUploadInput>(
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "User must be authenticated.");
     }
-    requireRole(request.auth.token.role, "tenant");
+    requireRole(request.auth.token, "tenant");
     const service = createPaymentUploadService({
       db,
       uploadUrl: paymentProofUploadUrl(request),
@@ -2503,7 +3242,7 @@ export const prepareSecurityDepositProofUpload =
       if (!request.auth) {
         throw new HttpsError("unauthenticated", "User must be authenticated.");
       }
-      requireRole(request.auth.token.role, "tenant");
+      requireRole(request.auth.token, "tenant");
       const service = createPaymentUploadService({
         db,
         uploadUrl: paymentProofUploadUrl(request),
@@ -2523,7 +3262,7 @@ export const preparePropertyQrImageUpload = onCall(
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "User must be authenticated.");
     }
-    requireRole(request.auth.token.role, "landlord");
+    requireRole(request.auth.token, "landlord");
     const service = createPropertyQrUploadService({
       db,
       tokenSecret: paymentUploadTokenSecret.value(),
@@ -2574,7 +3313,7 @@ export const submitSecurityDepositPayment = onCall(
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "User must be authenticated.");
     }
-    requireRole(request.auth.token.role, "tenant");
+    requireRole(request.auth.token, "tenant");
     const service = createSecurityDepositService({
       db,
       cloudinary: createCloudinaryGateway({
@@ -2596,9 +3335,24 @@ export const reviewSecurityDepositPayment = onCall(
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "User must be authenticated.");
     }
-    requireRole(request.auth.token.role, "landlord");
+    requireRole(request.auth.token, "landlord");
     const service = createSecurityDepositService({db});
     return service.review(
+      request.auth.uid,
+      request.auth.token.role,
+      request.data,
+    );
+  },
+);
+
+export const undoSecurityDepositPaymentReview = onCall(
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "User must be authenticated.");
+    }
+    requireRole(request.auth.token, "landlord");
+    const service = createSecurityDepositService({db});
+    return service.undoReview(
       request.auth.uid,
       request.auth.token.role,
       request.data,
@@ -2614,7 +3368,7 @@ export const createUpiPayment = onCall<CreateUpiPaymentInput>(
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "User must be authenticated.");
     }
-    requireRole(request.auth.token.role, "tenant");
+    requireRole(request.auth.token, "tenant");
     const service = createPaymentUploadService({
       db,
       cloudinary: createCloudinaryGateway({
@@ -2636,9 +3390,24 @@ export const verifyUpiPayment = onCall<VerifyUpiPaymentInput>(
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "User must be authenticated.");
     }
-    requireRole(request.auth.token.role, "landlord");
+    requireRole(request.auth.token, "landlord");
     const service = createPaymentUploadService({db});
     return service.verify(
+      request.auth.uid,
+      request.auth.token.role,
+      request.data,
+    );
+  },
+);
+
+export const undoUpiPaymentReview = onCall<UndoPaymentReviewInput>(
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "User must be authenticated.");
+    }
+    requireRole(request.auth.token, "landlord");
+    const service = createPaymentUploadService({db});
+    return service.undoReview(
       request.auth.uid,
       request.auth.token.role,
       request.data,
@@ -2716,6 +3485,18 @@ export const send1stTenantNotifications = onSchedule(
   },
   async (event) => {
     await run1stTenantNotifications(db, event.scheduleTime);
+  },
+);
+
+export const runLandlordBillingCycle = onSchedule(
+  {
+    schedule: "0 9 * * *",
+    timeZone: "Asia/Kolkata",
+    retryCount: 3,
+    maxRetrySeconds: 7200,
+  },
+  async (event) => {
+    await runConfiguredBillingCycle(event.scheduleTime);
   },
 );
 
@@ -3956,7 +4737,7 @@ export const getPropertyFinancialReport = onCall<FinancialReportInput>(
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "User must be authenticated.");
     }
-    requireRole(request.auth.token.role, "landlord");
+    requireRole(request.auth.token, "landlord");
     const input = request.data;
     if (!isRecord(input)) {
       throw new HttpsError("invalid-argument", "Report input is required.");

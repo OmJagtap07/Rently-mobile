@@ -22,6 +22,7 @@ class _MonthlyBillingScreenState extends State<MonthlyBillingScreen> {
   late DateTime _selectedMonth;
   late final Stream<List<BillingLease>> _activeLeases;
   late Stream<Map<String, RentChargeRecord>> _charges;
+  String _billStageFilter = 'all';
 
   String get _billingMonth =>
       '${_selectedMonth.year.toString().padLeft(4, '0')}-'
@@ -110,10 +111,10 @@ class _MonthlyBillingScreenState extends State<MonthlyBillingScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Finalize bill?'),
+        title: const Text('Send bill?'),
         content: const Text(
-          'This will lock the bill as a financial record. '
-          'Corrections after finalization must use an adjustment.',
+          'This sends the bill to the tenant and locks it as a financial '
+          'record. Corrections after sending must use an adjustment.',
         ),
         actions: [
           TextButton(
@@ -123,7 +124,7 @@ class _MonthlyBillingScreenState extends State<MonthlyBillingScreen> {
           ElevatedButton(
             key: const Key('confirm-finalize-bill'),
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Confirm finalization'),
+            child: const Text('Send bill'),
           ),
         ],
       ),
@@ -136,7 +137,7 @@ class _MonthlyBillingScreenState extends State<MonthlyBillingScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Bill finalized: ${formatPaise(result.total)}, due ${result.dueDate}.',
+            'Bill sent: ${formatPaise(result.total)}, due ${result.dueDate}.',
           ),
         ),
       );
@@ -152,7 +153,13 @@ class _MonthlyBillingScreenState extends State<MonthlyBillingScreen> {
     showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(charge.status == 'draft' ? 'Draft bill' : 'Finalized bill'),
+        title: Text(
+          charge.status == 'draft'
+              ? 'Draft bill'
+              : charge.status == 'paid'
+              ? 'Settled bill'
+              : 'Sent bill',
+        ),
         content: SizedBox(
           width: double.maxFinite,
           child: _ChargeBreakdown(charge: charge),
@@ -175,16 +182,21 @@ class _MonthlyBillingScreenState extends State<MonthlyBillingScreen> {
     final hasDraft = charge?.status == 'draft';
     final finalized = charge != null && !hasDraft;
     final leaseActive = lease.status == 'active';
+    final isSettled = charge?.status == 'paid';
     final statusLabel = charge == null
         ? 'Not prepared'
         : hasDraft
         ? 'Draft'
-        : 'Finalized';
+        : isSettled
+        ? 'Settled'
+        : 'Sent';
     final statusColor = charge == null
         ? Colors.grey
         : hasDraft
         ? Colors.orange
-        : Colors.green;
+        : isSettled
+        ? Colors.green
+        : Colors.blue;
 
     return Card(
       key: Key('billing-lease-${lease.id}'),
@@ -220,7 +232,15 @@ class _MonthlyBillingScreenState extends State<MonthlyBillingScreen> {
             Text('Current rent: ${formatPaise(lease.currentBaseRent)} / month'),
             if (charge != null) ...[
               const Divider(height: 20),
-              _ChargeBreakdown(charge: charge),
+              _ChargeBreakdown(
+                charge: charge,
+                dueDateOverride: hasDraft
+                    ? rentDueDateForBillingMonth(
+                        _billingMonth,
+                        lease.rentDueDay,
+                      )
+                    : null,
+              ),
             ],
             const SizedBox(height: 10),
             Wrap(
@@ -250,18 +270,18 @@ class _MonthlyBillingScreenState extends State<MonthlyBillingScreen> {
                     key: Key('finalize-bill-${lease.id}'),
                     onPressed: () => _finalize(charge),
                     icon: const Icon(Icons.lock_outline),
-                    label: const Text('Finalize'),
+                    label: const Text('Send bill'),
                   ),
               ],
             ),
             if (finalized)
               const Text(
-                'Finalized bills are read-only. Use an adjustment for corrections.',
+                'Sent bills are read-only. Use an adjustment for corrections.',
                 style: TextStyle(fontSize: 12, color: Colors.black54),
               ),
             if (!leaseActive && hasDraft)
               const Text(
-                'This lease has ended. The draft is retained for history and cannot be edited or finalized.',
+                'This lease has ended. The draft is retained for history and cannot be edited or sent.',
                 style: TextStyle(fontSize: 12, color: Colors.black54),
               ),
           ],
@@ -290,6 +310,18 @@ class _MonthlyBillingScreenState extends State<MonthlyBillingScreen> {
               lease.status == 'active' ||
               (lease.status == 'ended' && charges.containsKey(lease.id)),
         )
+        .where((lease) {
+          final charge = charges[lease.id];
+          return switch (_billStageFilter) {
+            'draft' => charge?.status == 'draft',
+            'sent' =>
+              charge != null &&
+                  charge.status != 'draft' &&
+                  charge.status != 'paid',
+            'settled' => charge?.status == 'paid',
+            _ => true,
+          };
+        })
         .toList();
     if (eligibleLeases.isEmpty) {
       return const Center(
@@ -339,7 +371,29 @@ class _MonthlyBillingScreenState extends State<MonthlyBillingScreen> {
             ],
           ),
         ),
-        Text('Bills are due on the 10th of the billing month.'),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: SegmentedButton<String>(
+              key: const Key('billing-bill-stage-filter'),
+              segments: const [
+                ButtonSegment(value: 'all', label: Text('All')),
+                ButtonSegment(value: 'draft', label: Text('Draft')),
+                ButtonSegment(value: 'sent', label: Text('Sent')),
+                ButtonSegment(value: 'settled', label: Text('Settled')),
+              ],
+              selected: {_billStageFilter},
+              onSelectionChanged: (selection) {
+                if (selection.isEmpty) return;
+                setState(() => _billStageFilter = selection.first);
+              },
+            ),
+          ),
+        ),
+        const Text(
+          'Each tenant has an individually configured monthly due day.',
+        ),
         const Divider(),
         Expanded(
           child: StreamBuilder<List<BillingLease>>(
@@ -369,9 +423,10 @@ class _MonthlyBillingScreenState extends State<MonthlyBillingScreen> {
 }
 
 class _ChargeBreakdown extends StatelessWidget {
-  const _ChargeBreakdown({required this.charge});
+  const _ChargeBreakdown({required this.charge, this.dueDateOverride});
 
   final RentChargeRecord charge;
+  final String? dueDateOverride;
 
   @override
   Widget build(BuildContext context) {
@@ -404,7 +459,7 @@ class _ChargeBreakdown extends StatelessWidget {
             ),
           ],
         ),
-        Text('Due date: ${charge.dueDate}'),
+        Text('Due date: ${dueDateOverride ?? charge.dueDate}'),
       ],
     );
   }
@@ -630,7 +685,9 @@ class _RentChargeEditorState extends State<_RentChargeEditor> {
                 'Room ${widget.lease.roomNumber}',
               ),
               Text('Billing month: ${widget.billingMonth}'),
-              Text('Due date: ${widget.billingMonth}-10'),
+              Text(
+                'Due date: ${rentDueDateForBillingMonth(widget.billingMonth, widget.lease.rentDueDay)}',
+              ),
               const SizedBox(height: 16),
               _amountField(
                 key: const Key('rent-amount'),
@@ -721,7 +778,7 @@ class _RentChargeEditorState extends State<_RentChargeEditor> {
                 ],
               ),
               const Text(
-                'The backend recalculates and validates the total when finalized.',
+                'The backend recalculates and validates the total when sent.',
                 style: TextStyle(fontSize: 12, color: Colors.black54),
               ),
               if (_errorText != null) ...[

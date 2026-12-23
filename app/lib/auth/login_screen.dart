@@ -6,7 +6,9 @@ import 'auth_layout.dart';
 
 class LoginScreen extends StatefulWidget {
   final VoidCallback onToggle;
-  const LoginScreen({super.key, required this.onToggle});
+  final AuthenticationService? authService;
+
+  const LoginScreen({super.key, required this.onToggle, this.authService});
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -16,7 +18,8 @@ class _LoginScreenState extends State<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
   final _emailCtrl = TextEditingController();
   final _pwdCtrl = TextEditingController();
-  final _authService = AuthService();
+  late final AuthenticationService _authService =
+      widget.authService ?? AuthService();
 
   bool _isLoading = false;
   bool _obscurePassword = true;
@@ -40,6 +43,12 @@ class _LoginScreenState extends State<LoginScreen> {
         return 'Incorrect email or password.';
       case 'network-request-failed':
         return 'Unable to sign in right now. Please check your connection and try again.';
+      case 'too-many-requests':
+        return 'Too many attempts. Wait a little and try again.';
+      case 'operation-not-allowed':
+        return 'This sign-in method is not enabled. Contact support.';
+      case 'account-exists-with-different-credential':
+        return 'An account already uses this email. Sign in with its original method.';
       default:
         return 'Something went wrong. Please try again.';
     }
@@ -76,8 +85,8 @@ class _LoginScreenState extends State<LoginScreen> {
   Future<void> _googleLogin() async {
     setState(() => _isLoading = true);
     try {
-      await _authService.signInWithGoogle();
-      // Let AuthGate handle navigation
+      final result = await _authService.signInWithGoogle();
+      if (result == null && mounted) setState(() => _isLoading = false);
     } on FirebaseAuthException catch (e) {
       if (!mounted) return;
       if (e.code != 'popup-closed-by-user') {
@@ -98,6 +107,65 @@ class _LoginScreenState extends State<LoginScreen> {
         ),
       );
       if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _resetPassword() async {
+    var email = _emailCtrl.text.trim();
+    if (email.isEmpty) {
+      final controller = TextEditingController();
+      email =
+          await showDialog<String>(
+            context: context,
+            builder: (dialogContext) => AlertDialog(
+              title: const Text('Reset your password'),
+              content: TextField(
+                controller: controller,
+                autofocus: true,
+                keyboardType: TextInputType.emailAddress,
+                decoration: const InputDecoration(labelText: 'Email'),
+                onSubmitted: (value) =>
+                    Navigator.of(dialogContext).pop(value.trim()),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: () =>
+                      Navigator.of(dialogContext).pop(controller.text.trim()),
+                  child: const Text('Send link'),
+                ),
+              ],
+            ),
+          ) ??
+          '';
+      controller.dispose();
+    }
+    if (!mounted || email.isEmpty) return;
+    final validEmail = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email);
+    if (!validEmail) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter a valid email address.')),
+      );
+      return;
+    }
+    try {
+      await _authService.sendPasswordResetEmail(email);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'If an account exists for this email, a password reset link '
+            'has been sent.',
+          ),
+        ),
+      );
+    } on FirebaseAuthException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(_mapFirebaseError(error))));
     }
   }
 
@@ -179,6 +247,14 @@ class _LoginScreenState extends State<LoginScreen> {
               },
             ),
             const SizedBox(height: 24),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                key: const Key('forgot-password'),
+                onPressed: _isLoading ? null : _resetPassword,
+                child: const Text('Forgot password?'),
+              ),
+            ),
             FilledButton(
               onPressed: _isLoading ? null : _login,
               style: FilledButton.styleFrom(

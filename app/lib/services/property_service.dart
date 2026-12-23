@@ -6,10 +6,37 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 import '../models/property_address.dart';
+import '../models/tenant_join_application.dart';
 import 'monthly_billing_repository.dart';
 import 'property_payment_details.dart';
 
-class PropertyService implements MonthlyBillingRepository {
+const propertyTypes = ['Apartment', 'House', 'PG'];
+const propertyAmenities = [
+  'Parking',
+  '24/7 Water',
+  'Lift',
+  'Power Backup',
+  'Security',
+  'Wi-Fi',
+];
+
+abstract interface class PropertyCreationRepository {
+  Future<String> createProperty({
+    required String name,
+    required PropertyAddress propertyAddress,
+    required String upiId,
+    required String upiQrImageUrl,
+    required String upiDisplayName,
+    required String propertyType,
+    required String description,
+    required List<String> amenities,
+    required List<String> photoUrls,
+    String? googleMapsLink,
+  });
+}
+
+class PropertyService
+    implements MonthlyBillingRepository, PropertyCreationRepository {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   final FirebaseFunctions _functions = FirebaseFunctions.instance;
   final FirebaseAuth _auth = FirebaseAuth.instance;
@@ -26,12 +53,17 @@ class PropertyService implements MonthlyBillingRepository {
   }
 
   /// Create a new property under the landlord.
+  @override
   Future<String> createProperty({
     required String name,
     required PropertyAddress propertyAddress,
     required String upiId,
     required String upiQrImageUrl,
     required String upiDisplayName,
+    String propertyType = 'Apartment',
+    String description = '',
+    List<String> amenities = const [],
+    List<String> photoUrls = const [],
     String? googleMapsLink,
   }) async {
     final uid = currentUid;
@@ -55,6 +87,27 @@ class PropertyService implements MonthlyBillingRepository {
       upiQrImageUrl: upiQrImageUrl,
       upiDisplayName: upiDisplayName,
     );
+    if (!propertyTypes.contains(propertyType)) {
+      throw ArgumentError.value(propertyType, 'propertyType');
+    }
+    if (description.trim().length > 500) {
+      throw ArgumentError('Use 500 characters or fewer for the description.');
+    }
+    if (amenities.length > propertyAmenities.length ||
+        amenities.toSet().length != amenities.length ||
+        amenities.any((amenity) => !propertyAmenities.contains(amenity))) {
+      throw ArgumentError('The selected amenities are invalid.');
+    }
+    if (photoUrls.length > 10 ||
+        photoUrls.any((url) {
+          final uri = Uri.tryParse(url);
+          return uri == null ||
+              uri.scheme != 'https' ||
+              uri.host != 'res.cloudinary.com' ||
+              !uri.path.contains('/image/upload/');
+        })) {
+      throw ArgumentError('The selected property photos are invalid.');
+    }
 
     final joinCode = _generateJoinCode();
     final docRef = _firestore.collection('properties').doc();
@@ -63,8 +116,12 @@ class PropertyService implements MonthlyBillingRepository {
     await docRef.set({
       'landlordId': uid,
       'name': name.trim(),
+      'propertyType': propertyType,
       'address': propertyAddress.formatted,
       ...propertyAddress.toMap(),
+      'description': description.trim(),
+      'amenities': List<String>.from(amenities),
+      'photoUrls': List<String>.from(photoUrls),
       'googleMapsLink': googleMapsLink?.trim().isEmpty ?? true
           ? null
           : googleMapsLink!.trim(),
@@ -107,13 +164,29 @@ class PropertyService implements MonthlyBillingRepository {
     });
   }
 
-  /// Stream of all active/managed properties for the current landlord.
-  Stream<QuerySnapshot<Map<String, dynamic>>> getLandlordPropertiesStream() {
+  /// Stream of all active/managed properties for the specified landlord.
+  Stream<QuerySnapshot<Map<String, dynamic>>> getLandlordPropertiesStream({
+    String? landlordId,
+  }) {
+    final uid = landlordId ?? currentUid;
+    if (uid == null || uid.trim().isEmpty) {
+      return Stream.error(
+        StateError('Cannot load properties without a landlord ID.'),
+      );
+    }
+
+    return _firestore
+        .collection('properties')
+        .where('landlordId', isEqualTo: uid.trim())
+        .snapshots(includeMetadataChanges: true);
+  }
+
+  Stream<QuerySnapshot<Map<String, dynamic>>> getLandlordUnitsStream() {
     final uid = currentUid;
     if (uid == null) return const Stream.empty();
 
     return _firestore
-        .collection('properties')
+        .collection('units')
         .where('landlordId', isEqualTo: uid)
         .snapshots();
   }
@@ -125,9 +198,17 @@ class PropertyService implements MonthlyBillingRepository {
     required String propertyId,
     required String roomNumber,
     required int baseRentRupees,
+    required int securityDepositRequiredPaise,
   }) async {
     final uid = currentUid;
     if (uid == null) throw Exception('User not authenticated');
+    if (securityDepositRequiredPaise < 0) {
+      throw ArgumentError.value(
+        securityDepositRequiredPaise,
+        'securityDepositRequiredPaise',
+        'Must not be negative.',
+      );
+    }
 
     final unitRef = _firestore.collection('units').doc();
     final now = FieldValue.serverTimestamp();
@@ -137,6 +218,7 @@ class PropertyService implements MonthlyBillingRepository {
       'landlordId': uid,
       'roomNumber': roomNumber.trim(),
       'baseRent': baseRentRupees * 100, // stored in paise
+      'securityDepositRequiredPaise': securityDepositRequiredPaise,
       'status': 'vacant',
       'createdAt': now,
       'updatedAt': now,
@@ -185,8 +267,28 @@ class PropertyService implements MonthlyBillingRepository {
       'joinRequestId': joinRequestId,
       'unitId': unitId,
       'securityDepositRequiredPaise': securityDepositRequiredPaise,
-      if (joiningDate != null) 'joiningDate': joiningDate,
+      if (joiningDate case final value?) 'joiningDate': value,
     });
+  }
+
+  Future<void> updateLeaseRentDueDay({
+    required String leaseId,
+    required int rentDueDay,
+  }) async {
+    if (leaseId.trim().isEmpty || rentDueDay < 1 || rentDueDay > 31) {
+      throw ArgumentError(
+        'A lease ID and rent due day from 1 through 31 are required.',
+      );
+    }
+    final result = await _functions.httpsCallable('updateLeaseRentDueDay').call(
+      {'leaseId': leaseId, 'rentDueDay': rentDueDay},
+    );
+    final data = result.data;
+    if (data is! Map ||
+        data['success'] != true ||
+        data['rentDueDay'] != rentDueDay) {
+      throw StateError('updateLeaseRentDueDay returned an invalid response.');
+    }
   }
 
   /// Reject a join request directly via Firestore client (allowed by security rules).
@@ -399,12 +501,15 @@ class PropertyService implements MonthlyBillingRepository {
   Future<String> submitJoinRequest({
     required String propertyId,
     String? message,
+    TenantJoinApplication? application,
   }) async {
     final callable = _functions.httpsCallable('createJoinRequest');
     final result = await callable.call({
       'propertyId': propertyId,
-      if (message != null && message.trim().isNotEmpty)
-        'message': message.trim(),
+      if ((application?.message ?? message)?.trim().isNotEmpty == true)
+        'message': (application?.message ?? message)!.trim(),
+      if (application != null)
+        'applicationDetails': application.toCallableDetails(),
     });
     final data = Map<String, dynamic>.from(result.data as Map);
     return data['joinRequestId'] as String;

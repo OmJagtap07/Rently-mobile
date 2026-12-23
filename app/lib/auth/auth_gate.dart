@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import 'auth_flow.dart';
+import 'auth_service.dart';
+import 'email_verification_screen.dart';
 import 'onboarding_screen.dart';
 import '../dashboards/landlord_dashboard_screen.dart';
 import '../dashboards/tenant_dashboard_screen.dart';
@@ -28,7 +32,7 @@ class _AuthGateState extends State<AuthGate> {
   Widget build(BuildContext context) {
     return StreamBuilder<User?>(
       key: _gateKey,
-      stream: FirebaseAuth.instance.authStateChanges(),
+      stream: FirebaseAuth.instance.idTokenChanges(),
       builder: (context, authSnapshot) {
         if (authSnapshot.connectionState == ConnectionState.waiting) {
           return const Scaffold(
@@ -39,6 +43,13 @@ class _AuthGateState extends State<AuthGate> {
         final user = authSnapshot.data;
         if (user == null) {
           return const AuthFlow();
+        }
+        if (!user.emailVerified) {
+          return EmailVerificationScreen(
+            key: ValueKey('verify-email-${user.uid}'),
+            email: user.email,
+            onSignOut: () => unawaited(AuthService().signOut()),
+          );
         }
 
         return FutureBuilder<DocumentSnapshot>(

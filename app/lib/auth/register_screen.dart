@@ -6,7 +6,9 @@ import 'auth_layout.dart';
 
 class RegisterScreen extends StatefulWidget {
   final VoidCallback onToggle;
-  const RegisterScreen({super.key, required this.onToggle});
+  final AuthenticationService? authService;
+
+  const RegisterScreen({super.key, required this.onToggle, this.authService});
 
   @override
   State<RegisterScreen> createState() => _RegisterScreenState();
@@ -17,7 +19,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
   final _emailCtrl = TextEditingController();
   final _pwdCtrl = TextEditingController();
   final _confirmPwdCtrl = TextEditingController();
-  final _authService = AuthService();
+  late final AuthenticationService _authService =
+      widget.authService ?? AuthService();
 
   bool _isLoading = false;
   bool _obscurePassword = true;
@@ -41,6 +44,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
         return 'The password is too weak. Please use a stronger password.';
       case 'network-request-failed':
         return 'Unable to register right now. Please check your connection and try again.';
+      case 'too-many-requests':
+        return 'Too many attempts. Wait a little and try again.';
+      case 'operation-not-allowed':
+        return 'This sign-in method is not enabled. Contact support.';
       default:
         return 'Something went wrong. Please try again.';
     }
@@ -55,7 +62,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
         _emailCtrl.text.trim(),
         _pwdCtrl.text,
       );
-      // Let AuthGate handle navigation to OnboardingScreen
+      // Registration sends a verification email before AuthGate allows access.
     } on FirebaseAuthException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -80,8 +87,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
   Future<void> _googleLogin() async {
     setState(() => _isLoading = true);
     try {
-      await _authService.signInWithGoogle();
-      // Let AuthGate handle navigation
+      final result = await _authService.signInWithGoogle();
+      if (result == null && mounted) setState(() => _isLoading = false);
     } on FirebaseAuthException catch (e) {
       if (!mounted) return;
       if (e.code != 'popup-closed-by-user') {
@@ -130,7 +137,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
             ),
             const SizedBox(height: 8),
             Text(
-              'Get started with Rently.',
+              'Create an account with a real email address or your Google '
+              'account. Email accounts must verify before onboarding.',
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),

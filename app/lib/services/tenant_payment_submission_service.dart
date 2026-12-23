@@ -50,6 +50,9 @@ abstract interface class TenantPaymentSubmissionService {
     required String rentChargeId,
     required String uploadIntentId,
     required String transactionRef,
+    required String paymentDate,
+    required String note,
+    required int? screenshotAmountPaise,
     required String idempotencyKey,
     required PaymentSubmissionAttemptState state,
   });
@@ -64,6 +67,9 @@ abstract interface class TenantPaymentSubmissionService {
     required String rentChargeId,
     required String uploadIntentId,
     required String transactionRef,
+    required String paymentDate,
+    required String note,
+    required int? screenshotAmountPaise,
     required String idempotencyKey,
   });
 
@@ -164,6 +170,9 @@ class FirebaseTenantPaymentSubmissionService
     required String rentChargeId,
     required String uploadIntentId,
     required String transactionRef,
+    required String paymentDate,
+    required String note,
+    required int? screenshotAmountPaise,
     required String idempotencyKey,
     required PaymentSubmissionAttemptState state,
   }) async {
@@ -178,6 +187,9 @@ class FirebaseTenantPaymentSubmissionService
       rentChargeId: rentChargeId,
       uploadIntentId: uploadIntentId,
       transactionRef: normalizeUtrReference(transactionRef),
+      paymentDate: paymentDate,
+      note: note.trim(),
+      screenshotAmountPaise: screenshotAmountPaise,
       idempotencyKey: idempotencyKey,
       state: state,
     );
@@ -224,6 +236,9 @@ class FirebaseTenantPaymentSubmissionService
     required String rentChargeId,
     required String uploadIntentId,
     required String transactionRef,
+    required String paymentDate,
+    required String note,
+    required int? screenshotAmountPaise,
     required String idempotencyKey,
   }) async {
     if (_authenticatedUid() != expectedTenantId) {
@@ -235,6 +250,9 @@ class FirebaseTenantPaymentSubmissionService
       'rentChargeId': rentChargeId,
       'uploadIntentId': uploadIntentId,
       'transactionRef': transactionRef.trim(),
+      'paymentDate': paymentDate,
+      'note': note.trim(),
+      'screenshotAmountPaise': screenshotAmountPaise,
       'idempotencyKey': idempotencyKey,
     };
     late final Map<String, dynamic> data;
@@ -497,6 +515,9 @@ class TenantPaymentSubmissionAttempt {
     required this.rentChargeId,
     required this.uploadIntentId,
     required this.transactionRef,
+    required this.paymentDate,
+    required this.note,
+    required this.screenshotAmountPaise,
     required this.idempotencyKey,
     required this.state,
   });
@@ -505,14 +526,20 @@ class TenantPaymentSubmissionAttempt {
   final String rentChargeId;
   final String uploadIntentId;
   final String transactionRef;
+  final String paymentDate;
+  final String note;
+  final int? screenshotAmountPaise;
   final String idempotencyKey;
   final PaymentSubmissionAttemptState state;
 
-  Map<String, String> toJson() => {
+  Map<String, Object?> toJson() => {
     'tenantId': tenantId,
     'rentChargeId': rentChargeId,
     'uploadIntentId': uploadIntentId,
     'transactionRef': transactionRef,
+    'paymentDate': paymentDate,
+    'note': note,
+    'screenshotAmountPaise': screenshotAmountPaise,
     'idempotencyKey': idempotencyKey,
     'state': state.name,
   };
@@ -525,6 +552,9 @@ class TenantPaymentSubmissionAttempt {
     final rentChargeId = value['rentChargeId'];
     final uploadIntentId = value['uploadIntentId'];
     final transactionRef = value['transactionRef'];
+    final paymentDate = value['paymentDate'] ?? _currentDateString();
+    final note = value['note'] ?? '';
+    final screenshotAmountPaise = value['screenshotAmountPaise'];
     final idempotencyKey = value['idempotencyKey'];
     final rawState = value['state'];
     PaymentSubmissionAttemptState? state;
@@ -543,6 +573,12 @@ class TenantPaymentSubmissionAttempt {
         transactionRef is! String ||
         normalizeUtrReference(transactionRef) != transactionRef ||
         validateUtrReference(transactionRef) != null ||
+        paymentDate is! String ||
+        !_isValidPaymentDate(paymentDate) ||
+        note is! String ||
+        note.length > 500 ||
+        (screenshotAmountPaise != null &&
+            (screenshotAmountPaise is! int || screenshotAmountPaise <= 0)) ||
         idempotencyKey is! String ||
         idempotencyKey.isEmpty ||
         state == null) {
@@ -553,6 +589,9 @@ class TenantPaymentSubmissionAttempt {
       rentChargeId: rentChargeId,
       uploadIntentId: uploadIntentId,
       transactionRef: transactionRef,
+      paymentDate: paymentDate,
+      note: note,
+      screenshotAmountPaise: screenshotAmountPaise as int?,
       idempotencyKey: idempotencyKey,
       state: state,
     );
@@ -586,10 +625,23 @@ String normalizeUtrReference(String value) => value.trim().toUpperCase();
 
 String? validateUtrReference(String value) {
   final trimmed = value.trim();
-  if (!RegExp(r'^[A-Za-z0-9]{6,30}$').hasMatch(trimmed)) {
-    return 'Enter a 6–30 character alphanumeric UTR/reference number.';
+  if (!RegExp(r'^\d{12}$').hasMatch(trimmed)) {
+    return 'Enter the 12-digit UTR/reference number.';
   }
   return null;
+}
+
+String _currentDateString() {
+  final now = DateTime.now();
+  return '${now.year.toString().padLeft(4, '0')}-'
+      '${now.month.toString().padLeft(2, '0')}-'
+      '${now.day.toString().padLeft(2, '0')}';
+}
+
+bool _isValidPaymentDate(String value) {
+  if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(value)) return false;
+  final parsed = DateTime.tryParse('${value}T00:00:00.000Z');
+  return parsed != null && parsed.toIso8601String().substring(0, 10) == value;
 }
 
 String? detectPaymentProofFormat(List<int> bytes) {

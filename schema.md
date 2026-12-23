@@ -33,6 +33,8 @@
 | onboardingCompleted | boolean | yes | |
 | activeLeaseId | string (ref → leases) | no | **tenant only**, denormalized for fast "my current lease" lookups |
 | createdAt / updatedAt | Timestamp | yes | |
+| createdBy | enum: `landlord` \| `billing_cycle` | no | Identifies manual versus scheduled draft creation. |
+| lastReminderAt | Timestamp | no | Last landlord-overdue reminder; the callable limits reminders to once per 24-hour period. |
 
 > **Not stored here:** joining date. It lives only on `leases.joiningDate` — the tenant UI reads it via `activeLeaseId` rather than a duplicated field on `users`. A field only gets duplicated here if a concrete query need shows up that can't be served by the lease lookup (none identified so far).
 
@@ -121,6 +123,7 @@ integers. It is not a report snapshot and does not contain financial data.
 | propertyId | string (ref → properties) | yes | |
 | unitId | string (ref → units) | yes | |
 | joiningDate | string `YYYY-MM-DD` | yes | landlord-set, tenant-read-only |
+| rentDueDay | integer 1–31 | yes for new leases | Initial value is the day of `joiningDate`; the landlord may change it through `updateLeaseRentDueDay()`. Days past a month's length are clamped to that month's last day. |
 | currentBaseRent | integer (paise) | yes | can be updated by landlord for **future** billing months only; never rewrites past `rentCharges` |
 | status | enum: `active` \| `ended` | yes | |
 | endDate | string `YYYY-MM-DD` | no | set when ended |
@@ -149,6 +152,7 @@ totals, or rental income.
 | tenantId, landlordId, propertyId, unitId | string | yes | Denormalized from the assigned lease and checked against the lease by the backend. |
 | amountRequiredPaise | non-negative safe integer | yes | Set during assignment; immutable after creation. Zero means no deposit is required. |
 | amountVerifiedPaise | non-negative safe integer (paise) | yes | Starts at zero; increased only by an owning-landlord acceptance transaction and never exceeds the requirement. |
+| paymentAttemptCount | non-negative safe integer | no | Server-maintained submission sequence, initialized from historical attempts on the first new submission. |
 | status | enum: `not_required` \| `unpaid` \| `partially_received` \| `pending_verification` \| `received` | yes | `pending_verification` takes precedence while one attempt is pending; only verified installments affect the verified amount. |
 | pendingAttemptId | string (ref → securityDepositAttempts) | no | At most one pending attempt per deposit. Removed when that attempt is accepted or rejected. |
 | tenantName, propertyName, roomNumber | string | no | Display snapshots copied from the lease; not authorization sources. |
@@ -163,7 +167,9 @@ submission. `attemptId` is the normalized client UUID idempotency key.
 | tenantId, landlordId, propertyId, unitId | string | yes | Server-copied from and checked against the active lease. |
 | tenantName, propertyName, roomNumber | string | no | Display snapshots only. |
 | amountPaise | positive safe integer | yes | One partial or full installment; cannot exceed the remaining verified balance when submitted. |
-| transactionRef | string | yes | Trimmed 6–30 character ASCII alphanumeric UTR/reference; case-insensitive globally unique through a server-only hash claim. |
+| amountDuePaise | positive safe integer | yes | Remaining deposit balance snapshotted at submission; can exceed the installment amount for partial payments. |
+| attemptNumber | positive integer | yes | Server-assigned submission number for this lease's deposit attempts. |
+| transactionRef | string | yes | Trimmed 12-digit UTR/reference, normalized before comparison; duplicate claims are detected globally. A landlord correction cannot claim a UTR already assigned to another payment. |
 | idempotencyKey | string (UUID) | yes | Same as document ID. |
 | uploadIntentId | string (ref → paymentUploadIntents) | yes | Single-use proof upload intent scoped to this lease and tenant. |
 | proof | map | yes | Immutable Cloudinary proof metadata including HTTPS URL, fixed folder, image type/format, bytes, upload timestamp, and intent ID. |
@@ -172,13 +178,23 @@ submission. `attemptId` is the normalized client UUID idempotency key.
 | reviewDecision | enum: `accept` \| `reject` | no | Set only by the owning landlord review callable. |
 | reviewedAt | Timestamp | no | Server timestamp. |
 | reviewedBy | string (ref → users) | no | Owning landlord. |
-| rejectionReason | string | conditional | Required for rejected attempts; retained as historical audit data. |
+| lastReviewedAt | Timestamp | no | Most recent review action, retained when that action is undone. |
+| reviewCount | positive integer | no | Number of committed review decisions; increments on each decision. |
+| reviewActionId | UUID string | no | Opaque server-generated token for a single review action; removed when the action is undone. |
+| undoExpiresAt | Timestamp | no | Server-side 10-second limit for the same landlord to undo the decision. |
+| rejectionReason | string | conditional | Required while rejected; decision events retain the reason if the action is undone. |
+| reviewPreviousAmountVerifiedPaise | safe integer | transient | Snapshot used to verify that no later deposit change would be reversed by Undo. Removed when undone. |
+| reviewPreviousTransactionRef / reviewPreviousNormalizedTransactionRef | string | transient | Present only when the landlord corrected the UTR during review; restored and removed on Undo. |
+| reviewPreviousDuplicateUtrDetected | boolean | transient | Preserves the previous duplicate-claim flag with a corrected UTR; restored and removed on Undo. |
+| lastUndoReviewActionId, lastUndoBy, lastUndoAt | UUID / user ref / Timestamp | no | Supports idempotent retries of an undo request. |
 | createdAt / updatedAt | Timestamp | yes | Server timestamps. |
 
 Each attempt has immutable event records at
 `securityDepositAttempts/{attemptId}/events/{eventId}`. The backend creates a
-`submitted` event and exactly one `verified` or `rejected` decision event,
-including the server timestamp, actor ID, and installment amount. Client
+`submitted` event, a decision event for each review round, and an `undone-N`
+event when an action is reversed. Event IDs keep the first decision's legacy
+`verified`/`rejected` names and suffix later rounds with their review number.
+Each event includes server time, actor ID, and installment amount. Client
 writes are denied. `securityDepositUtrClaims/{sha256(uppercase(trimmedUTR))}`
 are server-only uniqueness claims and contain the attempt ID, lease ID, and
 server creation timestamp.
@@ -217,6 +233,22 @@ If a landlord raises the rent mid-tenancy: update `leases.currentBaseRent` only.
 
 ---
 
+## 5.3 `landlordBillingSettings`
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| landlordId | string (ref → users) | yes | Document ID must equal this landlord UID. |
+| draftDay | integer | yes | Whole calendar day 1–31; 29–31 clamp to the last day of shorter months. |
+| sendDay | integer | yes | Whole calendar day 1–31; 29–31 clamp to the last day of shorter months. |
+| timeZone | string | yes | Fixed to `Asia/Kolkata`; schedule timestamps are evaluated in this timezone. |
+| updatedAt / updatedBy | Timestamp / string | yes | Updated only by the owning landlord callable. |
+
+The configured draft day schedules next-month rent-only drafts for active
+leases. The send day creates missing rent-only drafts and finalizes all drafts
+for the current month, atomically recording the due date and tenant
+notification. Re-running either scheduled action is safe because composite rent
+charge IDs and draft-status checks prevent duplicate records.
+
 ## 6. `rentCharges` (monthly bills)
 
 **Document ID:** composite — **`${leaseId}_${billingMonth}`** (e.g. `abc123_2026-11`)
@@ -233,7 +265,8 @@ Using a deterministic ID instead of an auto-ID prevents a landlord from accident
 | adjustmentTotal | integer (paise) | yes | sum of applied adjustments, can be negative (see §6.3); defaults to 0; updated only by `applyAdjustment()` |
 | total | integer (paise) | yes | **`subtotal + lateFineTotal + adjustmentTotal`** — the current amount payable. Recomputed transactionally by whichever function (`applyManualFine()`, the auto-fine job, or `applyAdjustment()`) touches `lateFineTotal` or `adjustmentTotal`; never written directly by a client. |
 | status | enum: `draft` \| `finalized` \| `due` \| `overdue` \| `payment_pending` \| `paid` | yes | see transition table below |
-| dueDate | string `YYYY-MM-DD` | yes | precomputed on the draft as the 10th of the billing month; revalidated and written again at finalization (per PRD §9) |
+| dueDate | string `YYYY-MM-DD` | yes | Derived from the lease's `rentDueDay`, clamped to the last day of shorter months, and recomputed at finalization so a changed due day applies to an existing draft. Finalized due dates are historical snapshots and are never rewritten. |
+| paymentAttemptCount | non-negative safe integer | no | Server-maintained submission sequence. Initialized from historical payment records on the first new submission, then incremented transactionally. |
 | finalizedAt / finalizedBy | Timestamp / string | no | set once, then immutable |
 | paidAt | Timestamp | no | |
 | createdAt / updatedAt | Timestamp | yes | |
@@ -323,18 +356,26 @@ and creates a new immutable history record.
 | amountDue | integer (paise) | yes | Server-derived from `rentCharges.total` at submission. |
 | gatewayFee | integer (paise) | yes | Always `0` for this UPI-only contract. |
 | totalPaid | integer (paise) | yes | Equals `amountDue`; tenant-reported and not proof of settlement. |
+| attemptNumber | positive integer | yes | Server-assigned submission number for this rent charge. |
 | status | enum: `pending_verification` \| `verified` \| `rejected` | yes | Initial status is `pending_verification`. |
 | proof | map | yes | Immutable Cloudinary metadata: `{ provider: "cloudinary", publicId: string, secureUrl: HTTPS string, resourceType: "image", format: "jpg" \| "jpeg" \| "png" \| "webp", bytes: integer, uploadedAt: Timestamp }`. The backend verifies it against the intent and Cloudinary asset. Formats are case-normalized to lowercase; `bytes` must be 1–5,000,000 (5 MB). |
-| transactionRef | string | yes | Required UTR/reference. Store the trimmed submitted value; it must contain 6–30 ASCII alphanumeric characters and is unique per bill after uppercase normalization. |
+| transactionRef | string | yes | Required 12-digit UTR/reference. A landlord can correct it during review; corrected claims are checked transactionally against other payments. |
 | upiIdSnapshot | string | yes | Immutable property UPI ID at submission time. |
 | upiDisplayNameSnapshot | string | yes | Immutable configured recipient name at submission time. Rently does not independently verify identity. |
 | idempotencyKey | string (UUID) | yes | Client-generated UUID and payment document ID; reused only to retry the same submission. |
 | submittedAt | Timestamp | yes | Server timestamp when the tenant submits the UTR and proof; verified and pending payments are attributed to the `Asia/Kolkata` calendar month containing this timestamp. |
 | reviewedAt | Timestamp | no | Server timestamp when the landlord makes the verification decision, whether approval or rejection; not the collection date. |
 | reviewedBy | string (ref → users) | no | Owning landlord who approved or rejected. |
-| rejectionReasonCode | enum | no | Required when `status == rejected`: `old_or_used_screenshot`, `blurry_or_unreadable_screenshot`, `incomplete_amount`, `incorrect_utr`, `payment_not_received`, `screenshot_bill_mismatch`, or `other`. Their exact labels are respectively “Old or previously used screenshot”, “Blurry or unreadable screenshot”, “Payment amount is incomplete”, “Incorrect UTR/reference number”, “Payment not received in landlord's account”, “Screenshot does not match this rent bill”, and “Other”. |
-| rejectionReason | string | no | Required when rejected; exact canonical label corresponding to `rejectionReasonCode`. |
-| rejectionExplanation | string | no | Required only when `rejectionReasonCode == 'other'`; landlord's trimmed explanation must be 10–500 characters. For the six predefined reasons it must be absent; reject a supplied value, including a blank string. |
+| lastReviewedAt | Timestamp | no | Most recent review action, retained when an action is undone. |
+| reviewActionId | UUID string | no | Opaque server-generated token for one decision; removed when undone. |
+| undoExpiresAt | Timestamp | no | Server-side 10-second Undo window. Rejection can only be undone while its proof-cleanup task remains pending. |
+| reviewPreviousTransactionRef / reviewPreviousNormalizedTransactionRef | string | transient | Saved only when the landlord corrected the UTR; restored and removed on Undo. |
+| reviewPreviousDuplicateUtrDetected | boolean | transient | Preserves the previous duplicate-claim flag with a corrected UTR; restored and removed on Undo. |
+| lastUndoReviewActionId, lastUndoBy, lastUndoAt | UUID / user ref / Timestamp | no | Makes retrying the same Undo request idempotent. |
+| reviewEvents subcollection | immutable event documents | no | Server-only decision and undo audit trail; includes the decision, actor, time, reason, and corrected UTR where applicable. |
+| rejectionReasonCode | enum | no | Required when `status == rejected`: `old_or_used_screenshot`, `blurry_or_unreadable_screenshot`, `incomplete_amount`, `incorrect_utr`, `payment_not_received`, `screenshot_bill_mismatch`, or `other`. New quick reasons display “Wrong amount”, “UTR not found”, “Screenshot unclear”, and “Doesn't match this bill”; legacy codes remain readable. |
+| rejectionReason | string | no | Required when rejected; canonical label corresponding to `rejectionReasonCode`. |
+| rejectionExplanation | string | no | Optional landlord note, 1–500 trimmed characters, for any rejection reason. |
 | proofCleanup | map | yes | `{ status: "not_requested" \| "retained" \| "pending" \| "processing" \| "deleted" \| "terminal_failure", requestedAt?: Timestamp, completedAt?: Timestamp }`. New payments start `not_requested`; approval sets `retained`; rejection sets `pending` and queues cleanup. |
 | createdAt / updatedAt | Timestamp | yes | |
 
@@ -383,11 +424,14 @@ counted once in the original reporting period under the expense anchor rules
 below.
 
 **Lifecycle:** payment documents are created only by `createUpiPayment()`.
-`pending_verification` transitions once to `verified` or `rejected` through
-`verifyUpiPayment()`. Rejected records remain in Firestore; a later submission
-creates a distinct payment with a new idempotency key and UTR. Approval retains
-the proof. Rejection queues proof deletion. Cleanup must never delete an asset
-referenced by a verified payment.
+`pending_verification` transitions to `verified` or `rejected` through
+`verifyUpiPayment()`. The same landlord may undo the decision for 10 seconds
+only while linked records remain in the exact reviewed state; the payment and
+rent charge return to `payment_pending`. Rejected records remain in Firestore;
+a later tenant submission creates a distinct payment with a new idempotency
+key and UTR. Approval retains the proof. Rejection queues proof deletion after
+the Undo window; cleanup must never delete an asset referenced by a verified
+payment.
 
 Before either decision, `verifyUpiPayment()` independently validates the linked
 records: the payment's rent-charge, tenant, and landlord references match the

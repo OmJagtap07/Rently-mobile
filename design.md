@@ -18,7 +18,38 @@ The design must make:
 
 easy to understand.
 
-## 2. Roles
+## 2. Visual System — Stitch Estate Modernist
+
+Use the Estate Modernist palette from the approved Stitch payment screens for
+new and redesigned screens. These values are the source of truth; do not
+reintroduce the older blue-grey surfaces or choose a separate screen palette.
+
+| Token | Color | Usage |
+|---|---|---|
+| Canvas | `#FAF9F6` | Warm page background |
+| Card | `#FFFFFF` | Main cards, form surfaces, QR frame |
+| Border | `#E5E4E0` | Subtle card and field outlines |
+| Primary | `#0C4A42` | Primary actions, key amounts, selected icons |
+| Primary pressed | `#093832` | Pressed/active primary action |
+| Mint | `#E6F2EF` | Brand pills, information panels, quiet highlights |
+| Text | `#1A1C1B` | Primary text |
+| Muted text | `#5C615E` | Labels, helper text, secondary information |
+
+### Application Rules
+
+- Keep page backgrounds warm (`#FAF9F6`) and structural cards white with a
+  subtle `#E5E4E0` outline.
+- Use evergreen for primary calls to action and important financial values;
+  use mint for low-emphasis status and information surfaces.
+- Keep error and payment-status colors semantic; the brand palette does not
+  replace accessible error, warning, or success colors.
+- Use pill shapes for primary actions and badges, and approximately 16px
+  rounded corners for cards and grouped form sections.
+- Keep rent and deposit payment/proof screens on the same tokens, hierarchy,
+  and component styling. Dynamic amounts, dates, payee details, and statuses
+  must come from the corresponding bill, lease, or property records.
+
+## 3. Roles
 
 The application has two primary experiences.
 
@@ -45,7 +76,7 @@ Focused on:
 - payment history
 - notifications
 
-## 3. Tenant Onboarding UX
+## 4. Tenant Onboarding UX
 
 ```text
 Tenant
@@ -71,7 +102,7 @@ Active tenancy
 
 The tenant must never see an interface that implies they can create a rental property.
 
-## 4. Landlord Join Request UX
+## 5. Landlord Join Request UX
 
 The landlord should see pending applications.
 
@@ -97,7 +128,7 @@ Joining Date
 [Confirm]
 ```
 
-## 5. Tenant Home
+## 6. Tenant Home
 
 The primary information should be the current month's rent.
 
@@ -119,7 +150,7 @@ Late fine             ₹0
 
 The exact visual design will be implemented after the architecture is finalized.
 
-## 6. Rent Details
+## 7. Rent Details
 
 When a late fine is active, the tenant should clearly understand why the amount changed.
 
@@ -140,7 +171,7 @@ Updated total      ₹12,250
 
 Avoid hiding penalty behavior in a secondary screen.
 
-## 7. Payment Selection
+## 8. Payment Selection
 
 The tenant should be presented with clear payment options.
 
@@ -170,7 +201,7 @@ Total                  ₹11,750
 [Upload Payment Screenshot]
 ```
 
-## 8. Payment Proof UX
+## 9. Payment Proof UX
 
 After screenshot submission:
 
@@ -201,7 +232,7 @@ Please review the reason and submit a valid proof.
 
 A rejection reason should be supported in the data model.
 
-## 9. Landlord Billing UX
+## 10. Landlord Billing UX
 
 The 25th reminder should open a billing-preparation workflow.
 
@@ -223,7 +254,7 @@ Total             ₹____
 
 The landlord must manually obtain the electricity amount from the relevant electricity provider/bill before finalizing.
 
-## 10. Bill Draft vs Finalized
+## 11. Bill Draft vs Finalized
 
 Draft bills can be edited by authorized landlords.
 
@@ -231,7 +262,7 @@ Finalized bills should be protected from arbitrary changes.
 
 If a correction is needed, the system should use an explicit correction/adjustment process rather than silently rewriting financial history.
 
-## 11. Landlord Payment Verification
+## 12. Landlord Payment Verification
 
 When a UPI proof is submitted:
 
@@ -249,7 +280,7 @@ Amount: ₹11,750
 
 Accepting the payment should create the appropriate audit information.
 
-## 12. Property and Room UX
+## 13. Property and Room UX
 
 Landlords manage:
 
@@ -265,7 +296,7 @@ Om Residency
 
 A tenant sees their assigned room, not a room-assignment control.
 
-## 13. Tenant History
+## 14. Tenant History
 
 The tenant should be able to see:
 - current lease
@@ -276,7 +307,7 @@ The tenant should be able to see:
 
 A landlord should be able to access archived tenant history for their properties.
 
-## 14. Notifications UX
+## 15. Notifications UX
 
 Notifications should be actionable.
 
@@ -296,7 +327,7 @@ Rahul's rent is overdue
 [View Bill]
 ```
 
-## 15. Financial Clarity
+## 16. Financial Clarity
 
 Every bill should provide a breakdown rather than showing only a final number.
 
@@ -310,7 +341,7 @@ The UI should distinguish:
 
 Payment-provider fees must not be confused with landlord charges.
 
-## 16. Responsive Design
+## 17. Responsive Design
 
 The existing Rently product is web-based and responsive. The new Flutter application should be optimized for mobile first.
 
@@ -319,7 +350,7 @@ Layouts must remain usable on:
 - larger Android phones
 - tablets where applicable
 
-## 17. UX Rules
+## 18. UX Rules
 
 - Do not hide important financial information.
 - Do not use ambiguous payment statuses.

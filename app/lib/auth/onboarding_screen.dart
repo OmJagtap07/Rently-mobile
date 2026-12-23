@@ -134,27 +134,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               },
             ),
             const SizedBox(height: 16),
-            DropdownButtonFormField<String>(
-              value: _role,
-              decoration: const InputDecoration(
-                labelText: 'I am a...',
-                border: OutlineInputBorder(),
-              ),
-              items: const [
-                DropdownMenuItem(
-                  value: 'tenant',
-                  child: Text('Tenant (Looking to rent)'),
-                ),
-                DropdownMenuItem(
-                  value: 'landlord',
-                  child: Text('Landlord (Managing properties)'),
-                ),
-              ],
-              onChanged: _isLoading
-                  ? null
-                  : (val) {
-                      if (val != null) setState(() => _role = val);
-                    },
+            OnboardingRoleDropdown(
+              role: _role,
+              enabled: !_isLoading,
+              onChanged: (role) => setState(() => _role = role),
             ),
             const SizedBox(height: 32),
             FilledButton(
@@ -173,6 +156,64 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class OnboardingRoleDropdown extends StatelessWidget {
+  const OnboardingRoleDropdown({
+    required this.role,
+    required this.onChanged,
+    this.enabled = true,
+    super.key,
+  });
+
+  final String role;
+  final ValueChanged<String> onChanged;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    return DropdownButtonFormField<String>(
+      initialValue: role,
+      isExpanded: true,
+      decoration: const InputDecoration(
+        labelText: 'I am a...',
+        border: OutlineInputBorder(),
+      ),
+      selectedItemBuilder: (context) => const [
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: Text('Tenant'),
+        ),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: Text('Landlord'),
+        ),
+      ],
+      items: const [
+        DropdownMenuItem(
+          value: 'tenant',
+          child: Text(
+            'Tenant (Looking to rent)',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        DropdownMenuItem(
+          value: 'landlord',
+          child: Text(
+            'Landlord (Managing properties)',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      ],
+      onChanged: enabled
+          ? (value) {
+              if (value != null) onChanged(value);
+            }
+          : null,
     );
   }
 }

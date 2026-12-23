@@ -12,10 +12,14 @@ class TenantPaymentHistoryEntry {
     required this.status,
     required this.submittedAt,
     required this.transactionRef,
+    this.paymentDate = '',
     this.reviewedAt,
     this.rejectionReason,
     this.rejectionExplanation,
     this.proofUrl,
+    this.note,
+    this.screenshotAmountPaise,
+    this.amountMismatch = false,
   });
 
   final String paymentId;
@@ -24,11 +28,15 @@ class TenantPaymentHistoryEntry {
   final int amountPaise;
   final String status;
   final DateTime submittedAt;
+  final String paymentDate;
   final DateTime? reviewedAt;
   final String transactionRef;
   final String? rejectionReason;
   final String? rejectionExplanation;
   final String? proofUrl;
+  final String? note;
+  final int? screenshotAmountPaise;
+  final bool amountMismatch;
 
   factory TenantPaymentHistoryEntry.fromRecords({
     required String paymentId,
@@ -52,6 +60,10 @@ class TenantPaymentHistoryEntry {
     final submittedAt = payment['submittedAt'];
     final reviewedAt = payment['reviewedAt'];
     final transactionRef = requiredString(payment, 'transactionRef');
+    final paymentDate = payment['paymentDate'];
+    final note = payment['note'];
+    final screenshotAmountPaise = payment['screenshotAmountPaise'];
+    final amountMismatch = payment['amountMismatch'] ?? false;
 
     if (paymentTenantId != tenantId ||
         rentCharge['tenantId'] != tenantId ||
@@ -64,7 +76,13 @@ class TenantPaymentHistoryEntry {
         status is! String ||
         !tenantPaymentStatuses.contains(status) ||
         submittedAt is! Timestamp ||
-        (reviewedAt != null && reviewedAt is! Timestamp)) {
+        (reviewedAt != null && reviewedAt is! Timestamp) ||
+        (paymentDate != null &&
+            (paymentDate is! String || !_isValidPaymentDate(paymentDate))) ||
+        (note != null && note is! String) ||
+        (screenshotAmountPaise != null &&
+            (screenshotAmountPaise is! int || screenshotAmountPaise <= 0)) ||
+        amountMismatch is! bool) {
       throw const FormatException('Payment history record is invalid.');
     }
 
@@ -87,13 +105,30 @@ class TenantPaymentHistoryEntry {
       amountPaise: amountPaise,
       status: status,
       submittedAt: submittedAt.toDate(),
+      paymentDate: paymentDate is String
+          ? paymentDate
+          : _formatDate(submittedAt.toDate()),
       reviewedAt: (reviewedAt as Timestamp?)?.toDate(),
       transactionRef: transactionRef,
+      note: note as String?,
+      screenshotAmountPaise: screenshotAmountPaise as int?,
+      amountMismatch: amountMismatch,
       rejectionReason: rejectionReason,
       rejectionExplanation: rejectionExplanation,
       proofUrl: proofUrl,
     );
   }
+
+  static bool _isValidPaymentDate(String value) {
+    if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(value)) return false;
+    final date = DateTime.tryParse('${value}T00:00:00.000Z');
+    return date != null && date.toIso8601String().substring(0, 10) == value;
+  }
+
+  static String _formatDate(DateTime date) =>
+      '${date.year.toString().padLeft(4, '0')}-'
+      '${date.month.toString().padLeft(2, '0')}-'
+      '${date.day.toString().padLeft(2, '0')}';
 
   static String? _optionalString(Map<String, dynamic> data, String field) {
     final value = data[field];

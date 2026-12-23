@@ -15,6 +15,13 @@ rules_version = '2';
 // 5. Any operation requiring consistency across multiple documents is
 //    Cloud-Function-only.
 //
+// Payment profile extension:
+// - users/{landlordId}: upiId and upiPayeeName are private owner-editable
+//   strings. The onboarding phone remains private to the landlord.
+// - landlordPaymentProfiles/{landlordId}: only the landlord's UPI ID,
+//   payee name, owner ID, and update timestamp are exposed to that landlord
+//   and their tenants with an active lease.
+//
 // Firebase reference:
 // https://firebase.google.com/docs/firestore/security/rules-conditions
 
@@ -32,11 +39,15 @@ service cloud.firestore {
     }
 
     function isLandlord() {
-      return role() == 'landlord';
+      return isSignedIn()
+             && request.auth.token.email_verified == true
+             && role() == 'landlord';
     }
 
     function isTenant() {
-      return role() == 'tenant';
+      return isSignedIn()
+             && request.auth.token.email_verified == true
+             && role() == 'tenant';
     }
 
     function isSelf(uid) {
@@ -49,6 +60,65 @@ service cloud.firestore {
       return request.resource.data.diff(resource.data)
         .affectedKeys()
         .hasOnly(allowed);
+    }
+
+    function isValidLandlordPaymentDetails(data) {
+      return (
+               (
+                 !('upiId' in data)
+                 && !('upiPayeeName' in data)
+               )
+               || (
+                 data.keys().hasAll(['upiId', 'upiPayeeName'])
+                 && data.upiId is string
+                 && data.upiId.size() <= 256
+                 && data.upiPayeeName is string
+                 && data.upiPayeeName.size() <= 100
+                 && (
+                   (data.upiId == '' && data.upiPayeeName == '')
+                   || (
+                     data.upiId.matches(
+                       '^[A-Za-z0-9._-]{2,256}@[A-Za-z]{2,64}$'
+                     )
+                     && data.upiPayeeName.size() > 0
+                     && data.upiPayeeName.matches('.*[^\\s].*')
+                   )
+                 )
+               )
+             );
+    }
+
+    function isValidLandlordPaymentProfile(data, landlordId) {
+      return data.keys().hasOnly([
+                       'landlordId',
+                       'upiId',
+                       'upiPayeeName',
+                       'updatedAt'
+                     ])
+             && data.keys().hasAll([
+                       'landlordId',
+                       'upiId',
+                       'upiPayeeName',
+                       'updatedAt'
+                     ])
+             && data.landlordId == landlordId
+             && isValidLandlordPaymentDetails(data)
+             && data.updatedAt is timestamp
+             && data.updatedAt == request.time;
+    }
+
+    function isCallersActiveLeaseWithLandlord(landlordId) {
+      return isTenant()
+             && callerUser().get('activeLeaseId', null) is string
+             && get(
+               /databases/$(database)/documents/leases/$(callerUser().activeLeaseId)
+             ).data.tenantId == request.auth.uid
+             && get(
+               /databases/$(database)/documents/leases/$(callerUser().activeLeaseId)
+             ).data.landlordId == landlordId
+             && get(
+               /databases/$(database)/documents/leases/$(callerUser().activeLeaseId)
+             ).data.status == 'active';
     }
 
     function callerUser() {
@@ -99,8 +169,48 @@ service cloud.firestore {
                       'fullName',
                       'phone',
                       'photoURL',
+                      'upiId',
+                      'upiPayeeName',
                       'updatedAt'
-                    ]);
+                    ])
+                    && isValidLandlordPaymentDetails(request.resource.data)
+                    && (
+                      !request.resource.data.diff(resource.data)
+                        .affectedKeys()
+                        .hasAny(['upiId', 'upiPayeeName'])
+                      || isLandlord()
+                    );
+
+      allow delete: if false;
+    }
+
+    // This document contains only intentionally shareable payment details.
+    // Its read scope is restricted to the landlord and their active tenants.
+    match /landlordPaymentProfiles/{landlordId} {
+      allow read: if isSelf(landlordId)
+                  || isCallersActiveLeaseWithLandlord(landlordId);
+
+      allow create: if isLandlord()
+                    && request.auth.uid == landlordId
+                    && isValidLandlordPaymentProfile(
+                      request.resource.data,
+                      landlordId
+                    );
+
+      allow update: if isLandlord()
+                    && request.auth.uid == landlordId
+                    && resource.data.landlordId == landlordId
+                    && onlyChangedFields([
+                      'upiId',
+                      'upiPayeeName',
+                      // Older profiles may have this now-obsolete field.
+                      'contactPhone',
+                      'updatedAt'
+                    ])
+                    && isValidLandlordPaymentProfile(
+                      request.resource.data,
+                      landlordId
+                    );
 
       allow delete: if false;
     }
