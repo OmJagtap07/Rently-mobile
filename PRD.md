@@ -171,9 +171,15 @@ The tenant can open the bill and see the full breakdown.
 
 ## 9. Rent Due Date
 
-Tenants should complete payment before the 10th of the month.
+Each active lease has an individually configurable recurring rent due day
+(1–31). The default is the calendar day of the tenant's joining date. The
+landlord can change this per tenant, and both landlord and tenant interfaces
+show the active setting. If a month is shorter than the selected day, the due
+date is the month's final calendar day.
 
-After the due date, an unpaid bill can become overdue.
+Unfinalized drafts use the current lease setting when finalized. Once a bill is
+finalized, its due date is preserved as part of the financial record. After
+that due date, an unpaid bill can become overdue.
 
 ## 10. Late Fine Requirements
 

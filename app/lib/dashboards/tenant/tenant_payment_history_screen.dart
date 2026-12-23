@@ -171,6 +171,19 @@ void _showPaymentDetails(
             const SizedBox(height: 8),
             Text('UTR/reference: ${payment.transactionRef}'),
             const SizedBox(height: 8),
+            Text('Payment date: ${payment.paymentDate}'),
+            if (payment.note?.isNotEmpty == true) ...[
+              const SizedBox(height: 8),
+              Text('Note: ${payment.note}'),
+            ],
+            if (payment.amountMismatch) ...[
+              const SizedBox(height: 8),
+              Text(
+                'The screenshot amount differed from the bill amount.',
+                key: Key('tenant-payment-amount-warning-${payment.paymentId}'),
+              ),
+            ],
+            const SizedBox(height: 8),
             Text('Submitted: ${_formatPaymentDate(payment.submittedAt)}'),
             if (payment.reviewedAt != null) ...[
               const SizedBox(height: 8),
@@ -253,7 +266,7 @@ class _PaymentStatusChip extends StatelessWidget {
     final (label, color) = switch (status) {
       'verified' => ('Verified', Colors.green),
       'rejected' => ('Rejected', Colors.red),
-      _ => ('Pending verification', Colors.orange),
+      _ => ('Pending confirmation', Colors.orange),
     };
     return Chip(
       key: Key('tenant-payment-status-$status'),

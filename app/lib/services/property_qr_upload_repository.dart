@@ -116,9 +116,18 @@ class FirebasePropertyQrUploadRepository implements PropertyQrUploadRepository {
             .call<Map<String, dynamic>>(payload);
         permissionData = response.data;
       }
-    } on FirebaseFunctionsException {
-      throw const PropertyQrUploadException(
-        'Could not prepare the QR image upload. Please try again.',
+    } on FirebaseFunctionsException catch (error) {
+      if (error.code == 'unavailable') {
+        throw const PropertyQrUploadException(
+          'Could not reach Firebase Functions. Keep the Firebase emulators '
+          'running and, on a physical phone, run '
+          '`adb reverse tcp:5001 tcp:5001` before retrying.',
+        );
+      }
+      final message = error.message?.trim();
+      throw PropertyQrUploadException(
+        'Could not prepare the QR image upload (${error.code})'
+        '${message == null || message.isEmpty ? '.' : ': $message'}',
       );
     }
 

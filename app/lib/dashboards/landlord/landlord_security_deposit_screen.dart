@@ -75,49 +75,10 @@ class _LandlordSecurityDepositScreenState
   }
 
   Future<String?> _rejectionReason() async {
-    final controller = TextEditingController();
-    final formKey = GlobalKey<FormState>();
-    final reason = await showDialog<String>(
+    return showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Reject deposit installment'),
-        content: Form(
-          key: formKey,
-          child: TextFormField(
-            controller: controller,
-            key: const Key('deposit-rejection-reason'),
-            maxLength: 500,
-            maxLines: 3,
-            decoration: const InputDecoration(
-              labelText: 'Reason',
-              hintText: 'Enter at least 3 characters',
-            ),
-            validator: (value) {
-              final length = value?.trim().length ?? 0;
-              return length < 3 || length > 500
-                  ? 'Enter a reason between 3 and 500 characters.'
-                  : null;
-            },
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            key: const Key('confirm-deposit-rejection'),
-            onPressed: () {
-              if (!formKey.currentState!.validate()) return;
-              Navigator.pop(context, controller.text.trim());
-            },
-            child: const Text('Reject'),
-          ),
-        ],
-      ),
+      builder: (_) => const _DepositRejectionDialog(),
     );
-    controller.dispose();
-    return reason;
   }
 
   Future<void> _review(
@@ -226,8 +187,24 @@ class _LandlordSecurityDepositScreenState
             Text(
               'Amount submitted: ${formatIndianRupeesFromPaise(attempt.amountPaise)}',
             ),
+            Text('Payment date: ${attempt.paymentDate}'),
             Text('UTR: ${attempt.transactionRef}'),
             Text('Submitted: ${_submittedAt(attempt.submittedAt)}'),
+            if (attempt.note?.isNotEmpty == true)
+              Text('Tenant note: ${attempt.note}'),
+            if (attempt.amountMismatch)
+              Text(
+                'Screenshot amount differs: '
+                '${formatIndianRupeesFromPaise(attempt.screenshotAmountPaise!)}',
+                key: Key('deposit-amount-warning-${attempt.id}'),
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            if (attempt.duplicateUtrDetected)
+              Text(
+                'This UTR was already used on another payment.',
+                key: Key('deposit-duplicate-utr-warning-${attempt.id}'),
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
             const SizedBox(height: 8),
             InkWell(
               key: Key('landlord-deposit-proof-${attempt.id}'),
@@ -282,7 +259,7 @@ class _LandlordSecurityDepositScreenState
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.check),
-                    label: const Text('Verify receipt'),
+                    label: const Text('Confirm received'),
                   ),
                 ),
               ],
@@ -367,6 +344,65 @@ class _LandlordSecurityDepositScreenState
           _buildPendingQueue(),
         ],
       ),
+    );
+  }
+}
+
+class _DepositRejectionDialog extends StatefulWidget {
+  const _DepositRejectionDialog();
+
+  @override
+  State<_DepositRejectionDialog> createState() =>
+      _DepositRejectionDialogState();
+}
+
+class _DepositRejectionDialogState extends State<_DepositRejectionDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Reject deposit installment'),
+      content: Form(
+        key: _formKey,
+        child: TextFormField(
+          controller: _controller,
+          key: const Key('deposit-rejection-reason'),
+          maxLength: 500,
+          maxLines: 3,
+          decoration: const InputDecoration(
+            labelText: 'Reason',
+            hintText: 'Enter at least 3 characters',
+          ),
+          validator: (value) {
+            final length = value?.trim().length ?? 0;
+            return length < 3 || length > 500
+                ? 'Enter a reason between 3 and 500 characters.'
+                : null;
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const Key('confirm-deposit-rejection'),
+          onPressed: () {
+            if (!_formKey.currentState!.validate()) return;
+            Navigator.pop(context, _controller.text.trim());
+          },
+          child: const Text('Reject'),
+        ),
+      ],
     );
   }
 }

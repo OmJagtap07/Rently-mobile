@@ -7,6 +7,7 @@ import {
 } from "crypto";
 import {
   DocumentReference,
+  DocumentSnapshot,
   FieldValue,
   Firestore,
   Timestamp,
@@ -26,6 +27,10 @@ export const paymentUploadClaimLeaseMs = 7 * 60 * 1000;
 export const paymentProofCleanupMaxAttempts = 5;
 export const paymentProofCleanupBaseBackoffMs = 60 * 1000;
 export const paymentProofFolder = "rently/payment-proofs";
+
+export function isRentChargePayableStatus(status: unknown): boolean {
+  return status === "finalized" || status === "due" || status === "overdue";
+}
 
 const imageMimeTypes: Record<string, string> = {
   jpg: "image/jpeg",
@@ -57,6 +62,7 @@ const pngCrcTable = Array.from({length: 256}, (_value, index) => {
 const paymentCollection = "payments";
 const intentCollection = "paymentUploadIntents";
 const cleanupCollection = "paymentProofCleanupOutbox";
+const globalUtrClaimCollection = "upiReferenceClaims";
 
 export interface UploadTokenPayload {
   uid: string;
@@ -108,11 +114,15 @@ export interface CreateUpiPaymentInput {
   uploadIntentId: string;
   idempotencyKey: string;
   transactionRef: string;
+  paymentDate: string;
+  note: string;
+  screenshotAmountPaise: number | null;
 }
 
 export interface VerifyUpiPaymentInput {
   paymentId: string;
   decision: "accept" | "reject";
+  transactionRef?: string;
   rejectionReasonCode?:
     | "old_or_used_screenshot"
     | "blurry_or_unreadable_screenshot"
@@ -122,6 +132,11 @@ export interface VerifyUpiPaymentInput {
     | "screenshot_bill_mismatch"
     | "other";
   rejectionExplanation?: string;
+}
+
+export interface UndoPaymentReviewInput {
+  paymentId: string;
+  reviewActionId: string;
 }
 
 interface PaymentUploadServiceOptions {
@@ -186,8 +201,14 @@ export interface PaymentUploadService {
     success: true;
     paymentId: string;
     decision: "accept" | "reject";
+    reviewActionId: string;
     rentChargeStatus: "paid" | "due" | "overdue";
   }>;
+  undoReview(
+    uid: string | undefined,
+    role: unknown,
+    input: unknown,
+  ): Promise<{success: true; paymentId: string}>;
   upload(
     token: string | undefined,
     bytes: Buffer,
@@ -720,6 +741,18 @@ interface ValidatedCreatePaymentInput {
   idempotencyKey: string;
   transactionRef: string;
   normalizedTransactionRef: string;
+  paymentDate: string;
+  note: string;
+  screenshotAmountPaise: number | null;
+}
+
+function isValidPaymentDate(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) &&
+    parsed.toISOString().slice(0, 10) === value;
 }
 
 /**
@@ -749,8 +782,15 @@ function validateCreatePaymentInput(
       "A valid UPI payment request is required.",
     );
   }
-  const {rentChargeId, uploadIntentId, idempotencyKey, transactionRef} =
-    input;
+  const {
+    rentChargeId,
+    uploadIntentId,
+    idempotencyKey,
+    transactionRef,
+    paymentDate,
+    note,
+    screenshotAmountPaise,
+  } = input;
   if (typeof rentChargeId !== "string" || !rentChargeId.trim()) {
     throw new HttpsError("invalid-argument", "rentChargeId is required.");
   }
@@ -771,11 +811,28 @@ function validateCreatePaymentInput(
   }
   if (
     typeof transactionRef !== "string" ||
-    !/^[A-Za-z0-9]{6,30}$/.test(transactionRef.trim())
+    !/^\d{12}$/.test(transactionRef.trim())
   ) {
     throw new HttpsError(
       "invalid-argument",
-      "UTR/reference must contain 6-30 ASCII alphanumeric characters.",
+      "UTR/reference must contain exactly 12 digits.",
+    );
+  }
+  if (!isValidPaymentDate(paymentDate)) {
+    throw new HttpsError("invalid-argument", "A valid paymentDate is required.");
+  }
+  if (
+    typeof note !== "string" ||
+    note.trim().length > 500 ||
+    (screenshotAmountPaise !== null &&
+      screenshotAmountPaise !== undefined &&
+      (typeof screenshotAmountPaise !== "number" ||
+        !Number.isSafeInteger(screenshotAmountPaise) ||
+        screenshotAmountPaise <= 0))
+  ) {
+    throw new HttpsError(
+      "invalid-argument",
+      "A valid optional note and screenshot amount are required.",
     );
   }
   const trimmedTransactionRef = transactionRef.trim();
@@ -786,16 +843,20 @@ function validateCreatePaymentInput(
     idempotencyKey: idempotencyKey.toLowerCase(),
     transactionRef: trimmedTransactionRef,
     normalizedTransactionRef: trimmedTransactionRef.toUpperCase(),
+    paymentDate,
+    note: note.trim(),
+    screenshotAmountPaise:
+      typeof screenshotAmountPaise === "number" ? screenshotAmountPaise : null,
   };
 }
 
 const rejectionReasons = {
   old_or_used_screenshot: "Old or previously used screenshot",
-  blurry_or_unreadable_screenshot: "Blurry or unreadable screenshot",
-  incomplete_amount: "Payment amount is incomplete",
-  incorrect_utr: "Incorrect UTR/reference number",
+  blurry_or_unreadable_screenshot: "Screenshot unclear",
+  incomplete_amount: "Wrong amount",
+  incorrect_utr: "UTR not found",
   payment_not_received: "Payment not received in landlord's account",
-  screenshot_bill_mismatch: "Screenshot does not match this rent bill",
+  screenshot_bill_mismatch: "Doesn't match this bill",
   other: "Other",
 } as const;
 
@@ -817,6 +878,8 @@ interface ValidatedPaymentDecision {
   uid: string;
   paymentId: string;
   decision: "accept" | "reject";
+  transactionRef?: string;
+  normalizedTransactionRef?: string;
   rejectionReasonCode?: PaymentRejectionReasonCode;
   rejectionReason?: string;
   rejectionExplanation?: string;
@@ -849,8 +912,13 @@ function validatePaymentDecision(
       "A valid UPI payment decision is required.",
     );
   }
-  const {paymentId, decision, rejectionReasonCode, rejectionExplanation} =
-    input;
+  const {
+    paymentId,
+    decision,
+    transactionRef,
+    rejectionReasonCode,
+    rejectionExplanation,
+  } = input;
   if (
     typeof paymentId !== "string" ||
     paymentId !== paymentId.trim() ||
@@ -865,18 +933,36 @@ function validatePaymentDecision(
     );
   }
 
+  if (
+    transactionRef !== undefined &&
+    (typeof transactionRef !== "string" ||
+      !/^\d{12}$/.test(transactionRef.trim()))
+  ) {
+    throw new HttpsError(
+      "invalid-argument",
+      "UTR/reference must contain exactly 12 digits.",
+    );
+  }
+  const normalizedTransactionRef =
+    typeof transactionRef === "string" ? transactionRef.trim() : undefined;
+
   const hasExplanation = Object.prototype.hasOwnProperty.call(
     input,
     "rejectionExplanation",
   );
   const allowedFields =
     decision === "accept" ?
-      new Set(["paymentId", "decision"]) :
+      new Set([
+        "paymentId",
+        "decision",
+        ...(transactionRef === undefined ? [] : ["transactionRef"]),
+      ]) :
       new Set([
         "paymentId",
         "decision",
         "rejectionReasonCode",
-        ...(rejectionReasonCode === "other" ? ["rejectionExplanation"] : []),
+        ...(transactionRef === undefined ? [] : ["transactionRef"]),
+        ...(hasExplanation ? ["rejectionExplanation"] : []),
       ]);
   if (Object.keys(input).some((key) => !allowedFields.has(key))) {
     throw new HttpsError(
@@ -889,6 +975,10 @@ function validatePaymentDecision(
       uid,
       paymentId: paymentId.toLowerCase(),
       decision,
+      ...(normalizedTransactionRef === undefined ? {} : {
+        transactionRef: normalizedTransactionRef,
+        normalizedTransactionRef,
+      }),
     };
   }
 
@@ -898,38 +988,19 @@ function validatePaymentDecision(
       "A valid rejectionReasonCode is required.",
     );
   }
-  if (rejectionReasonCode !== "other" && hasExplanation) {
-    throw new HttpsError(
-      "invalid-argument",
-      "rejectionExplanation is allowed only for the other reason.",
-    );
-  }
-  if (rejectionReasonCode === "other") {
+  let trimmedExplanation: string | undefined;
+  if (hasExplanation) {
     if (
-      !hasExplanation ||
       typeof rejectionExplanation !== "string" ||
-      rejectionExplanation.trim().length < 10 ||
+      rejectionExplanation.trim().length === 0 ||
       rejectionExplanation.trim().length > 500
     ) {
       throw new HttpsError(
         "invalid-argument",
-        "Other rejection explanations must contain 10-500 characters.",
+        "A rejection note must contain 1-500 characters.",
       );
     }
-    return {
-      uid,
-      paymentId: paymentId.toLowerCase(),
-      decision,
-      rejectionReasonCode,
-      rejectionReason: rejectionReasons[rejectionReasonCode],
-      rejectionExplanation: rejectionExplanation.trim(),
-    };
-  }
-  if (hasExplanation) {
-    throw new HttpsError(
-      "invalid-argument",
-      "rejectionExplanation is allowed only for the other reason.",
-    );
+    trimmedExplanation = rejectionExplanation.trim();
   }
   return {
     uid,
@@ -937,6 +1008,13 @@ function validatePaymentDecision(
     decision,
     rejectionReasonCode,
     rejectionReason: rejectionReasons[rejectionReasonCode],
+    ...(normalizedTransactionRef === undefined ? {} : {
+      transactionRef: normalizedTransactionRef,
+      normalizedTransactionRef,
+    }),
+    ...(trimmedExplanation === undefined ? {} : {
+      rejectionExplanation: trimmedExplanation,
+    }),
   };
 }
 
@@ -1023,10 +1101,10 @@ export function createPaymentUploadService(
           "This rent charge does not belong to the authenticated tenant.",
         );
       }
-      if (!["due", "overdue"].includes(bill.status)) {
+      if (!isRentChargePayableStatus(bill.status)) {
         throw new HttpsError(
           "failed-precondition",
-          "Only a due or overdue rent charge can accept payment proof.",
+          "Only a sent, due, or overdue rent charge can accept payment proof.",
         );
       }
       if (
@@ -1374,6 +1452,10 @@ export function createPaymentUploadService(
         payment.tenantId === validated.uid &&
         payment.rentChargeId === validated.rentChargeId &&
         payment.transactionRef === validated.transactionRef &&
+        payment.paymentDate === validated.paymentDate &&
+        payment.note === validated.note &&
+        payment.screenshotAmountPaise ===
+          validated.screenshotAmountPaise &&
         isRecord(proof) &&
         intent.tenantId === validated.uid &&
         intent.rentChargeId === validated.rentChargeId &&
@@ -1424,10 +1506,10 @@ export function createPaymentUploadService(
         "This rent charge does not belong to the authenticated tenant.",
       );
     }
-    if (!["due", "overdue"].includes(preflightBill.status)) {
+    if (!isRentChargePayableStatus(preflightBill.status)) {
       throw new HttpsError(
         "failed-precondition",
-        "Only a due or overdue rent charge can accept payment.",
+        "Only a sent, due, or overdue rent charge can accept payment.",
       );
     }
 
@@ -1532,6 +1614,9 @@ export function createPaymentUploadService(
       .update(validated.normalizedTransactionRef, "utf8")
       .digest("hex");
     const utrClaimRef = billRef.collection("upiReferences").doc(utrHash);
+    const globalUtrClaimRef = db
+      .collection(globalUtrClaimCollection)
+      .doc(utrHash);
     const notification = createPaymentProofSubmittedNotification(
       paymentRef.id,
       String(preflightBill.landlordId ?? ""),
@@ -1549,6 +1634,8 @@ export function createPaymentUploadService(
         billSnapshot,
         intentSnapshot,
         utrClaimSnapshot,
+        globalUtrClaimSnapshot,
+        legacyUtrPaymentsSnapshot,
         notificationSnapshot,
         deliverySnapshot,
       ] = await Promise.all([
@@ -1556,6 +1643,13 @@ export function createPaymentUploadService(
         transaction.get(billRef),
         transaction.get(intentRef),
         transaction.get(utrClaimRef),
+        transaction.get(globalUtrClaimRef),
+        transaction.get(
+          db
+            .collection(paymentCollection)
+            .where('transactionRef', '==', validated.normalizedTransactionRef)
+            .limit(1),
+        ),
         transaction.get(notificationRef),
         transaction.get(deliveryRef),
       ]);
@@ -1595,10 +1689,10 @@ export function createPaymentUploadService(
           "This rent charge does not belong to the authenticated tenant.",
         );
       }
-      if (!["due", "overdue"].includes(bill.status)) {
+      if (!isRentChargePayableStatus(bill.status)) {
         throw new HttpsError(
           "failed-precondition",
-          "Only a due or overdue rent charge can accept payment.",
+          "Only a sent, due, or overdue rent charge can accept payment.",
         );
       }
       if (
@@ -1634,6 +1728,9 @@ export function createPaymentUploadService(
           "This UTR/reference has already been used for this rent charge.",
         );
       }
+      const legacyDuplicate = !legacyUtrPaymentsSnapshot.empty;
+      const duplicateUtrDetected =
+        globalUtrClaimSnapshot.exists || legacyDuplicate;
       if (notificationSnapshot.exists || deliverySnapshot.exists) {
         throw new HttpsError(
           "internal",
@@ -1719,6 +1816,26 @@ export function createPaymentUploadService(
         );
       }
 
+      let attemptNumber: number;
+      if (bill.paymentAttemptCount === undefined) {
+        const priorAttempts = await transaction.get(
+          db.collection(paymentCollection)
+            .where("rentChargeId", "==", validated.rentChargeId),
+        );
+        attemptNumber = priorAttempts.size + 1;
+      } else if (
+        !Number.isSafeInteger(bill.paymentAttemptCount) ||
+        bill.paymentAttemptCount < 0 ||
+        bill.paymentAttemptCount >= Number.MAX_SAFE_INTEGER
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Rent charge payment-attempt count is invalid.",
+        );
+      } else {
+        attemptNumber = bill.paymentAttemptCount + 1;
+      }
+
       const proof = {
         provider: "cloudinary",
         publicId: asset.publicId,
@@ -1739,9 +1856,18 @@ export function createPaymentUploadService(
         amountDue,
         gatewayFee: 0,
         totalPaid: amountDue,
+        attemptNumber,
         status: "pending_verification",
         proof,
         transactionRef: validated.transactionRef,
+        normalizedTransactionRef: validated.normalizedTransactionRef,
+        paymentDate: validated.paymentDate,
+        note: validated.note,
+        screenshotAmountPaise: validated.screenshotAmountPaise,
+        amountMismatch:
+          validated.screenshotAmountPaise !== null &&
+          validated.screenshotAmountPaise !== amountDue,
+        duplicateUtrDetected,
         upiIdSnapshot: property.upiId,
         upiDisplayNameSnapshot: property.upiDisplayName,
         idempotencyKey: validated.idempotencyKey,
@@ -1761,8 +1887,17 @@ export function createPaymentUploadService(
         paymentId: paymentRef.id,
         createdAt: FieldValue.serverTimestamp(),
       });
+      if (!globalUtrClaimSnapshot.exists) {
+        transaction.create(globalUtrClaimRef, {
+          paymentType: "rent",
+          paymentId: legacyUtrPaymentsSnapshot.docs[0]?.id ?? paymentRef.id,
+          rentChargeId: validated.rentChargeId,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      }
       transaction.update(billRef, {
         status: "payment_pending",
+        paymentAttemptCount: attemptNumber,
         updatedAt: FieldValue.serverTimestamp(),
       });
       transaction.create(notificationRef, notification.notification);
@@ -1796,9 +1931,11 @@ export function createPaymentUploadService(
     success: true;
     paymentId: string;
     decision: "accept" | "reject";
+    reviewActionId: string;
     rentChargeStatus: "paid" | "due" | "overdue";
   }> {
     const validated = validatePaymentDecision(uid, role, input);
+    const reviewActionId = randomUUID();
     const paymentRef = db
       .collection(paymentCollection)
       .doc(validated.paymentId);
@@ -1815,6 +1952,12 @@ export function createPaymentUploadService(
           "Only the owning landlord can review this payment.",
         );
       }
+      const effectiveReviewActionId =
+        typeof payment.reviewActionId === "string" ?
+          payment.reviewActionId :
+          payment.status === "pending_verification" ?
+            reviewActionId :
+            "";
       const rentChargeId = payment.rentChargeId;
       if (typeof rentChargeId !== "string" || !rentChargeId) {
         throw new HttpsError(
@@ -1855,12 +1998,17 @@ export function createPaymentUploadService(
       const tenantRef = db.collection("users").doc(tenantId);
       const landlordRef = db.collection("users").doc(landlordId);
       const notification = validated.decision === "accept" ?
-        createPaymentAcceptedNotification(validated.paymentId, tenantId) :
+        createPaymentAcceptedNotification(
+          validated.paymentId,
+          tenantId,
+          effectiveReviewActionId || undefined,
+        ) :
         createPaymentRejectedNotification(
           validated.paymentId,
           tenantId,
           validated.rejectionReason!,
           validated.rejectionExplanation,
+          effectiveReviewActionId || undefined,
         );
       const notificationRef = db
         .collection("notifications")
@@ -1868,6 +2016,9 @@ export function createPaymentUploadService(
       const deliveryRef = db
         .collection("notificationDeliveries")
         .doc(notification.notificationId);
+      const reviewEventRef = paymentRef
+        .collection("reviewEvents")
+        .doc(effectiveReviewActionId);
       const cleanupRef = db
         .collection(cleanupCollection)
         .doc(validated.paymentId);
@@ -2038,6 +2189,7 @@ export function createPaymentUploadService(
         (proof.bytes as number) < 1 ||
         (proof.bytes as number) > paymentProofMaxBytes ||
         !(proof.uploadedAt instanceof Timestamp) ||
+        typeof payment.duplicateUtrDetected !== "boolean" ||
         !Number.isSafeInteger(payment.amountDue) ||
         payment.amountDue !== bill.total ||
         payment.gatewayFee !== 0 ||
@@ -2073,11 +2225,89 @@ export function createPaymentUploadService(
         );
       }
 
+      const previousTransactionRef = payment.transactionRef;
+      const previousNormalizedTransactionRef =
+        payment.normalizedTransactionRef;
+      if (
+        typeof previousTransactionRef !== "string" ||
+        typeof previousNormalizedTransactionRef !== "string"
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Payment UTR metadata is incomplete.",
+        );
+      }
+      const requestedTransactionRef =
+        validated.transactionRef ?? previousTransactionRef;
+      const requestedNormalizedTransactionRef =
+        validated.normalizedTransactionRef ??
+        previousNormalizedTransactionRef;
+      const transactionRefChanged =
+        requestedNormalizedTransactionRef !==
+        previousNormalizedTransactionRef;
+      let requestedUtrClaimSnapshot:
+        | DocumentSnapshot
+        | undefined;
+      let requestedGlobalUtrClaimSnapshot:
+        | DocumentSnapshot
+        | undefined;
+      if (transactionRefChanged) {
+        const requestedUtrHash = createHash("sha256")
+          .update(requestedNormalizedTransactionRef, "utf8")
+          .digest("hex");
+        const requestedUtrClaimRef = billRef
+          .collection("upiReferences")
+          .doc(requestedUtrHash);
+        const requestedGlobalUtrClaimRef = db
+          .collection(globalUtrClaimCollection)
+          .doc(requestedUtrHash);
+        const [
+          utrClaim,
+          globalClaim,
+          legacyPayments,
+          legacyDepositAttempts,
+        ] = await Promise.all([
+          transaction.get(requestedUtrClaimRef),
+          transaction.get(requestedGlobalUtrClaimRef),
+          transaction.get(
+            db
+              .collection(paymentCollection)
+              .where("transactionRef", "==", requestedNormalizedTransactionRef)
+              .limit(1),
+          ),
+          transaction.get(
+            db.collection("securityDepositAttempts")
+              .where("transactionRef", "==", requestedNormalizedTransactionRef)
+              .limit(1),
+          ),
+        ]);
+        if (
+          (utrClaim.exists && utrClaim.get("paymentId") !== paymentRef.id) ||
+          (globalClaim.exists &&
+            globalClaim.get("paymentId") !== paymentRef.id) ||
+          legacyPayments.docs.some((document) => document.id !== paymentRef.id) ||
+          legacyDepositAttempts.docs.some(
+            (document) => document.id !== paymentRef.id,
+          )
+        ) {
+          throw new HttpsError(
+            "already-exists",
+            "This UTR/reference is already claimed by another payment.",
+          );
+        }
+        requestedUtrClaimSnapshot = utrClaim;
+        requestedGlobalUtrClaimSnapshot = globalClaim;
+      }
+
       if (resolved) {
         const sameDecision =
           (status === "verified" && validated.decision === "accept") ||
           (status === "rejected" && validated.decision === "reject");
-        if (!sameDecision || payment.reviewedBy !== validated.uid) {
+        if (
+          !sameDecision ||
+          payment.reviewedBy !== validated.uid ||
+          transactionRefChanged
+        ) {
           throw new HttpsError(
             "failed-precondition",
             "This payment has already received a conflicting decision.",
@@ -2126,6 +2356,10 @@ export function createPaymentUploadService(
           success: true,
           paymentId: validated.paymentId,
           decision: validated.decision,
+          reviewActionId:
+            typeof payment.reviewActionId === "string" ?
+              payment.reviewActionId :
+              effectiveReviewActionId,
           rentChargeStatus: bill.status as "paid" | "due" | "overdue",
         };
       }
@@ -2178,8 +2412,23 @@ export function createPaymentUploadService(
           status: "verified",
           reviewedAt: FieldValue.serverTimestamp(),
           reviewedBy: validated.uid,
+          lastReviewedAt: FieldValue.serverTimestamp(),
+          reviewActionId: effectiveReviewActionId,
+          undoExpiresAt: Timestamp.fromMillis(currentTime + 10_000),
           updatedAt: FieldValue.serverTimestamp(),
         };
+        if (transactionRefChanged) {
+          approvalUpdate.transactionRef = requestedTransactionRef;
+          approvalUpdate.normalizedTransactionRef =
+            requestedNormalizedTransactionRef;
+          approvalUpdate.duplicateUtrDetected = false;
+          approvalUpdate.reviewPreviousTransactionRef =
+            previousTransactionRef;
+          approvalUpdate.reviewPreviousNormalizedTransactionRef =
+            previousNormalizedTransactionRef;
+          approvalUpdate.reviewPreviousDuplicateUtrDetected =
+            payment.duplicateUtrDetected;
+        }
         approvalUpdate["proofCleanup.status"] = "retained";
         transaction.update(paymentRef, approvalUpdate);
         transaction.update(billRef, {
@@ -2192,10 +2441,25 @@ export function createPaymentUploadService(
           status: "rejected",
           reviewedAt: FieldValue.serverTimestamp(),
           reviewedBy: validated.uid,
+          lastReviewedAt: FieldValue.serverTimestamp(),
+          reviewActionId: effectiveReviewActionId,
+          undoExpiresAt: Timestamp.fromMillis(currentTime + 10_000),
           rejectionReasonCode: validated.rejectionReasonCode,
           rejectionReason: validated.rejectionReason,
           updatedAt: FieldValue.serverTimestamp(),
         };
+        if (transactionRefChanged) {
+          rejectionUpdate.transactionRef = requestedTransactionRef;
+          rejectionUpdate.normalizedTransactionRef =
+            requestedNormalizedTransactionRef;
+          rejectionUpdate.duplicateUtrDetected = false;
+          rejectionUpdate.reviewPreviousTransactionRef =
+            previousTransactionRef;
+          rejectionUpdate.reviewPreviousNormalizedTransactionRef =
+            previousNormalizedTransactionRef;
+          rejectionUpdate.reviewPreviousDuplicateUtrDetected =
+            payment.duplicateUtrDetected;
+        }
         rejectionUpdate["proofCleanup.status"] = "pending";
         rejectionUpdate["proofCleanup.requestedAt"] =
           FieldValue.serverTimestamp();
@@ -2220,11 +2484,58 @@ export function createPaymentUploadService(
           attempts: 0,
           manualRetryCount: 0,
           errorHistory: [],
-          nextAttemptAt: Timestamp.fromMillis(currentTime),
+          nextAttemptAt: Timestamp.fromMillis(currentTime + 15_000),
           createdAt: FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp(),
         });
       }
+      if (
+        transactionRefChanged &&
+        requestedUtrClaimSnapshot !== undefined &&
+        !requestedUtrClaimSnapshot.exists
+      ) {
+        const requestedUtrHash = createHash("sha256")
+          .update(requestedNormalizedTransactionRef, "utf8")
+          .digest("hex");
+        transaction.create(
+          billRef.collection("upiReferences").doc(requestedUtrHash),
+          {
+            paymentId: paymentRef.id,
+            createdAt: FieldValue.serverTimestamp(),
+          },
+        );
+      }
+      if (
+        transactionRefChanged &&
+        requestedGlobalUtrClaimSnapshot !== undefined &&
+        !requestedGlobalUtrClaimSnapshot.exists
+      ) {
+        const requestedUtrHash = createHash("sha256")
+          .update(requestedNormalizedTransactionRef, "utf8")
+          .digest("hex");
+        transaction.create(
+          db.collection(globalUtrClaimCollection).doc(requestedUtrHash),
+          {
+            paymentType: "rent",
+            paymentId: paymentRef.id,
+            rentChargeId,
+            createdAt: FieldValue.serverTimestamp(),
+          },
+        );
+      }
+      transaction.create(reviewEventRef, {
+        type: "decision",
+        decision: validated.decision,
+        actorId: validated.uid,
+        rejectionReasonCode: validated.rejectionReasonCode ?? null,
+        rejectionReason: validated.rejectionReason ?? null,
+        rejectionExplanation: validated.rejectionExplanation ?? null,
+        transactionRef: requestedTransactionRef,
+        ...(transactionRefChanged ? {
+          previousTransactionRef,
+        } : {}),
+        at: FieldValue.serverTimestamp(),
+      });
       transaction.create(notificationRef, notification.notification);
       transaction.create(deliveryRef, notification.delivery);
       incrementPropertyFinancialRevision(
@@ -2237,8 +2548,196 @@ export function createPaymentUploadService(
         success: true,
         paymentId: validated.paymentId,
         decision: validated.decision,
+        reviewActionId: effectiveReviewActionId,
         rentChargeStatus,
       };
+    });
+  }
+
+  async function undoReview(
+    uid: string | undefined,
+    role: unknown,
+    input: unknown,
+  ): Promise<{success: true; paymentId: string}> {
+    if (!uid) {
+      throw new HttpsError("unauthenticated", "User must be authenticated.");
+    }
+    if (role !== "landlord") {
+      throw new HttpsError(
+        "permission-denied",
+        "Only landlords can undo a payment review.",
+      );
+    }
+    if (
+      !isRecord(input) ||
+      Object.keys(input).some((key) =>
+        key !== "paymentId" && key !== "reviewActionId"
+      ) ||
+      typeof input.paymentId !== "string" ||
+      !uuidPattern.test(input.paymentId) ||
+      typeof input.reviewActionId !== "string" ||
+      !uuidPattern.test(input.reviewActionId)
+    ) {
+      throw new HttpsError(
+        "invalid-argument",
+        "A valid paymentId and reviewActionId are required.",
+      );
+    }
+    const paymentId = input.paymentId.toLowerCase();
+    const paymentRef = db.collection(paymentCollection).doc(paymentId);
+    const cleanupRef = db.collection(cleanupCollection).doc(paymentId);
+
+    return db.runTransaction(async (transaction) => {
+      const paymentSnapshot = await transaction.get(paymentRef);
+      if (!paymentSnapshot.exists) {
+        throw new HttpsError("not-found", "Payment not found.");
+      }
+      const payment = paymentSnapshot.data()!;
+      if (payment.landlordId !== uid) {
+        throw new HttpsError(
+          "permission-denied",
+          "Only the owning landlord can undo this payment review.",
+        );
+      }
+      if (
+        payment.status === "pending_verification" &&
+        payment.lastUndoReviewActionId === input.reviewActionId &&
+        payment.lastUndoBy === uid
+      ) {
+        return {success: true as const, paymentId};
+      }
+      if (
+        (payment.status !== "verified" && payment.status !== "rejected") ||
+        payment.reviewActionId !== input.reviewActionId ||
+        payment.reviewedBy !== uid ||
+        !(payment.undoExpiresAt instanceof Timestamp) ||
+        now() > payment.undoExpiresAt.toMillis()
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "This review can no longer be undone.",
+        );
+      }
+      if (typeof payment.rentChargeId !== "string") {
+        throw new HttpsError(
+          "failed-precondition",
+          "The payment's linked rent charge is unavailable.",
+        );
+      }
+      const billRef = db.collection("rentCharges").doc(payment.rentChargeId);
+      const propertyRef = db.collection("properties").doc(
+        String(payment.propertyId ?? ""),
+      );
+      const [billSnapshot, propertySnapshot, cleanupSnapshot] =
+        await Promise.all([
+          transaction.get(billRef),
+          transaction.get(propertyRef),
+          transaction.get(cleanupRef),
+        ]);
+      if (!billSnapshot.exists || !propertySnapshot.exists) {
+        throw new HttpsError(
+          "failed-precondition",
+          "The payment's linked rent charge or property is unavailable.",
+        );
+      }
+      const bill = billSnapshot.data()!;
+      const property = propertySnapshot.data()!;
+      if (
+        bill.landlordId !== uid ||
+        property.landlordId !== uid ||
+        payment.tenantId !== bill.tenantId ||
+        payment.leaseId !== bill.leaseId ||
+        payment.unitId !== bill.unitId ||
+        payment.propertyId !== bill.propertyId ||
+        payment.amountDue !== bill.total
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Payment ownership records are inconsistent.",
+        );
+      }
+      if (payment.status === "verified") {
+        if (
+          bill.status !== "paid" ||
+          payment.proofCleanup?.status !== "retained" ||
+          cleanupSnapshot.exists
+        ) {
+          throw new HttpsError(
+            "failed-precondition",
+            "The verified payment has changed since it was reviewed.",
+          );
+        }
+      } else if (
+        !["due", "overdue"].includes(bill.status) ||
+        payment.proofCleanup?.status !== "pending" ||
+        !cleanupSnapshot.exists ||
+        cleanupSnapshot.get("status") !== "pending" ||
+        cleanupSnapshot.get("paymentId") !== paymentId
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Rejected proof cleanup has already started; this review cannot be undone.",
+        );
+      }
+
+      const paymentUpdate: Record<string, unknown> = {
+        status: "pending_verification",
+        reviewedAt: FieldValue.delete(),
+        reviewedBy: FieldValue.delete(),
+        reviewActionId: FieldValue.delete(),
+        undoExpiresAt: FieldValue.delete(),
+        rejectionReasonCode: FieldValue.delete(),
+        rejectionReason: FieldValue.delete(),
+        rejectionExplanation: FieldValue.delete(),
+        lastUndoReviewActionId: input.reviewActionId,
+        lastUndoBy: uid,
+        lastUndoAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+      paymentUpdate["proofCleanup.status"] = "not_requested";
+      paymentUpdate["proofCleanup.requestedAt"] = FieldValue.delete();
+      if (typeof payment.reviewPreviousTransactionRef === "string") {
+        paymentUpdate.transactionRef = payment.reviewPreviousTransactionRef;
+        paymentUpdate.normalizedTransactionRef =
+          payment.reviewPreviousNormalizedTransactionRef;
+        paymentUpdate.duplicateUtrDetected =
+          payment.reviewPreviousDuplicateUtrDetected;
+        paymentUpdate.reviewPreviousTransactionRef = FieldValue.delete();
+        paymentUpdate.reviewPreviousNormalizedTransactionRef =
+          FieldValue.delete();
+        paymentUpdate.reviewPreviousDuplicateUtrDetected =
+          FieldValue.delete();
+      }
+      transaction.update(paymentRef, paymentUpdate);
+      transaction.update(billRef, {
+        status: "payment_pending",
+        paidAt: FieldValue.delete(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      if (payment.status === "rejected") {
+        transaction.delete(cleanupRef);
+      }
+      transaction.create(
+        paymentRef.collection("reviewEvents")
+          .doc(`undo-${input.reviewActionId}`),
+        {
+          type: "review_undone",
+          actorId: uid,
+          reviewActionId: input.reviewActionId,
+          previousDecision: payment.status === "verified" ? "accept" : "reject",
+          rejectionReasonCode: payment.rejectionReasonCode ?? null,
+          rejectionReason: payment.rejectionReason ?? null,
+          rejectionExplanation: payment.rejectionExplanation ?? null,
+          at: Timestamp.fromMillis(now()),
+        },
+      );
+      incrementPropertyFinancialRevision(
+        transaction,
+        propertyRef,
+        propertySnapshot,
+        String(payment.propertyId),
+      );
+      return {success: true as const, paymentId};
     });
   }
 
@@ -3020,6 +3519,7 @@ export function createPaymentUploadService(
     prepareSecurityDeposit,
     create,
     verify,
+    undoReview,
     upload,
     recoverCleanup,
   };

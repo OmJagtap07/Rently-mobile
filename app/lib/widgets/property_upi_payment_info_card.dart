@@ -9,6 +9,7 @@ class PropertyUpiPaymentInfoCard extends StatefulWidget {
     required this.qrImageUrl,
     required this.displayName,
     this.onRecipientConfirmed,
+    this.onPayWithUpi,
     super.key,
   });
 
@@ -16,6 +17,7 @@ class PropertyUpiPaymentInfoCard extends StatefulWidget {
   final String? qrImageUrl;
   final String? displayName;
   final ValueChanged<bool>? onRecipientConfirmed;
+  final VoidCallback? onPayWithUpi;
 
   @override
   State<PropertyUpiPaymentInfoCard> createState() =>
@@ -128,6 +130,20 @@ class _PropertyUpiPaymentInfoCardState
                 key: Key('upi-recipient-confirmed'),
                 textAlign: TextAlign.center,
               ),
+            if (widget.onPayWithUpi != null) ...[
+              const SizedBox(height: 8),
+              FilledButton.icon(
+                key: const Key('pay-deposit-with-upi'),
+                onPressed: _recipientConfirmed ? widget.onPayWithUpi : null,
+                icon: const Icon(Icons.account_balance_wallet_outlined),
+                label: const Text('Pay deposit installment with UPI'),
+              ),
+              const Text(
+                'Enter your installment amount manually in the UPI app. '
+                'Payment is not confirmed until the landlord verifies your proof.',
+                textAlign: TextAlign.center,
+              ),
+            ],
           ],
         ),
       ),

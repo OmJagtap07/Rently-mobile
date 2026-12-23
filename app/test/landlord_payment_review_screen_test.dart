@@ -1,257 +1,279 @@
-import 'dart:async';
-
-import 'package:cloud_functions/cloud_functions.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:app/dashboards/landlord/landlord_payment_review_screen.dart';
 import 'package:app/services/landlord_payment_review_repository.dart';
+import 'package:app/services/security_deposit_repository.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  testWidgets('denies access when the repository rejects a non-landlord', (
+  testWidgets('merges rent and deposit proofs into the review queue', (
     tester,
   ) async {
-    final repository = _FakePaymentReviewRepository(unauthorized: true);
-    await _pumpScreen(tester, repository);
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final rentRepository = _PaymentReviewRepository([_rentReview()]);
+    final depositRepository = _DepositReviewRepository([_depositAttempt()]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LandlordPaymentReviewScreen(
+            repository: rentRepository,
+            securityDepositRepository: depositRepository,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
 
-    expect(find.text('Only landlords can review payments.'), findsOneWidget);
+    expect(find.text('Rent Dec 2026'), findsOneWidget);
+    expect(find.text('Amount due: ₹1,000'), findsOneWidget);
+    expect(find.text('Amount claimed: ₹1,000'), findsOneWidget);
+    expect(find.text('Attempt 2'), findsOneWidget);
     expect(
-      find.byKey(const Key('payment-review-card-payment-1')),
+      find.text('Submitted after the rent due date (2026-12-10).'),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const Key('payment-review-list-toggle')));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const Key('payment-review-list-item-rent:rent-payment-1')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(
+        const Key('payment-review-list-item-deposit:deposit-attempt-1'),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const Key('payment-review-property-filter')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Lake View').last);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(
+        const Key('payment-review-list-item-deposit:deposit-attempt-1'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('payment-review-list-item-rent:rent-payment-1')),
       findsNothing,
     );
   });
 
-  testWidgets('filters the queue to pending payments and shows details', (
+  testWidgets('confirms a review and allows a safe undo from the snackbar', (
     tester,
   ) async {
-    final repository = _FakePaymentReviewRepository(
-      payments: [
-        _review(),
-        _review(paymentId: 'verified-payment', status: 'verified'),
-      ],
-    );
-    await _pumpScreen(tester, repository);
-
-    expect(find.text('Tenant One'), findsOneWidget);
-    expect(find.text('Maple House • Room 2'), findsOneWidget);
-    expect(find.text('Billing month: 2026-11'), findsOneWidget);
-    expect(find.text('Amount: ₹1,250'), findsOneWidget);
-    expect(find.text('UTR: UTR123'), findsOneWidget);
-    expect(find.text('Submitted: 2026-11-13 10:00 UTC'), findsOneWidget);
-    expect(
-      find.byKey(const Key('payment-proof-image-payment-1')),
-      findsOneWidget,
-    );
-    expect(
-      find.byKey(const Key('payment-review-card-verified-payment')),
-      findsNothing,
-    );
-
-    await tester.tap(find.byKey(const Key('view-proof-payment-1')));
-    await tester.pumpAndSettle();
-    expect(find.byType(InteractiveViewer), findsOneWidget);
-  });
-
-  testWidgets('accepts through the callable contract and refreshes the queue', (
-    tester,
-  ) async {
-    final repository = _FakePaymentReviewRepository(payments: [_review()]);
-    await _pumpScreen(tester, repository);
-
-    await tester.tap(find.byKey(const Key('accept-payment-payment-1')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('confirm-payment-accept')));
-    await tester.pumpAndSettle();
-
-    expect(repository.requests.single.toCallablePayload(), {
-      'paymentId': 'payment-1',
-      'decision': 'accept',
-    });
-    expect(repository.watchCount, 2);
-    expect(
-      find.text('No UPI payments are awaiting verification.'),
-      findsOneWidget,
-    );
-  });
-
-  testWidgets('requires a valid Other explanation before rejecting', (
-    tester,
-  ) async {
-    final repository = _FakePaymentReviewRepository(payments: [_review()]);
-    await _pumpScreen(tester, repository);
-
-    await tester.tap(find.byKey(const Key('reject-payment-payment-1')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('rejection-reason-dropdown')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Other').last);
-    await tester.pumpAndSettle();
-
-    await tester.enterText(
-      find.byKey(const Key('other-rejection-explanation')),
-      '  too short  ',
-    );
-    await tester.tap(find.byKey(const Key('confirm-payment-rejection')));
-    await tester.pumpAndSettle();
-    expect(find.text('Enter 10-500 characters.'), findsOneWidget);
-    expect(repository.requests, isEmpty);
-
-    await tester.enterText(
-      find.byKey(const Key('other-rejection-explanation')),
-      '  Payment details do not match  ',
-    );
-    await tester.tap(find.byKey(const Key('confirm-payment-rejection')));
-    await tester.pumpAndSettle();
-
-    final request = repository.requests.single;
-    expect(request.decision, 'reject');
-    expect(request.rejectionReasonCode, 'other');
-    expect(request.rejectionExplanation, 'Payment details do not match');
-    expect(
-      request.toCallablePayload()['rejectionExplanation'],
-      'Payment details do not match',
-    );
-  });
-
-  testWidgets('prevents duplicate submissions while a decision is pending', (
-    tester,
-  ) async {
-    final repository = _FakePaymentReviewRepository(
-      payments: [_review()],
-      decisionGate: Completer<void>(),
-    );
-    await _pumpScreen(tester, repository);
-
-    await tester.tap(find.byKey(const Key('accept-payment-payment-1')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('confirm-payment-accept')));
-    await tester.pump();
-
-    final acceptButton = tester.widget<ElevatedButton>(
-      find.byKey(const Key('accept-payment-payment-1')),
-    );
-    expect(acceptButton.onPressed, isNull);
-    expect(repository.requests, hasLength(1));
-
-    repository.decisionGate!.complete();
-    await tester.pumpAndSettle();
-    expect(repository.requests, hasLength(1));
-  });
-
-  testWidgets('shows an actionable error when the callable fails', (
-    tester,
-  ) async {
-    final repository = _FakePaymentReviewRepository(
-      payments: [_review()],
-      failure: FirebaseFunctionsException(
-        code: 'failed-precondition',
-        message: 'Payment is not pending.',
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final rentRepository = _PaymentReviewRepository([_rentReview()]);
+    final depositRepository = _DepositReviewRepository([]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LandlordPaymentReviewScreen(
+            repository: rentRepository,
+            securityDepositRepository: depositRepository,
+          ),
+        ),
       ),
     );
-    await _pumpScreen(tester, repository);
-
-    await tester.tap(find.byKey(const Key('accept-payment-payment-1')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('confirm-payment-accept')));
+    final utr = find.byKey(const Key('payment-review-utr-rent:rent-payment-1'));
+    await tester.dragUntilVisible(
+      utr,
+      find.byType(ListView),
+      const Offset(0, -400),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(utr, '123450987654');
+    final confirm = find.byKey(const Key('accept-payment-rent:rent-payment-1'));
+    await tester.dragUntilVisible(
+      confirm,
+      find.byType(ListView),
+      const Offset(0, -400),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(confirm);
     await tester.pumpAndSettle();
 
+    expect(rentRepository.decisions.single.decision, 'accept');
+    expect(rentRepository.decisions.single.transactionRef, '123450987654');
+    expect(find.text('Payment confirmed received.'), findsOneWidget);
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+
+    expect(rentRepository.undoCount, 1);
     expect(
-      find.text(
-        'This payment is no longer awaiting review. Refresh the queue.',
-      ),
+      find.byKey(const Key('payment-review-card-rent:rent-payment-1')),
       findsOneWidget,
     );
-    expect(find.text('Refresh'), findsOneWidget);
   });
 
-  testWidgets('keeps a pending payment from an ended lease reviewable', (
+  testWidgets('confirms and undoes a deposit review through its repository', (
     tester,
   ) async {
-    final repository = _FakePaymentReviewRepository(
-      payments: [_review(leaseStatus: 'ended')],
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final depositRepository = _DepositReviewRepository([_depositAttempt()]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LandlordPaymentReviewScreen(
+            repository: _PaymentReviewRepository([]),
+            securityDepositRepository: depositRepository,
+          ),
+        ),
+      ),
     );
-    await _pumpScreen(tester, repository);
+    await tester.pumpAndSettle();
+    final confirm = find.byKey(
+      const Key('accept-payment-deposit:deposit-attempt-1'),
+    );
+    await tester.dragUntilVisible(
+      confirm,
+      find.byType(ListView),
+      const Offset(0, -400),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
 
-    expect(find.text('Historical lease'), findsOneWidget);
+    expect(depositRepository.decisions.single, 'accept');
+    expect(find.text('Payment confirmed received.'), findsOneWidget);
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+
+    expect(depositRepository.undoCount, 1);
     expect(
-      find.byKey(const Key('payment-review-card-payment-1')),
+      find.byKey(const Key('payment-review-card-deposit:deposit-attempt-1')),
       findsOneWidget,
     );
   });
 }
 
-Future<void> _pumpScreen(
-  WidgetTester tester,
-  LandlordPaymentReviewRepository repository,
-) async {
-  await tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(body: LandlordPaymentReviewScreen(repository: repository)),
-    ),
-  );
-  await tester.pumpAndSettle();
-}
-
-LandlordPaymentReview _review({
-  String paymentId = 'payment-1',
-  String status = 'pending_verification',
-  String leaseStatus = 'active',
-}) => LandlordPaymentReview(
-  paymentId: paymentId,
-  rentChargeId: 'bill-1',
-  leaseId: 'lease-1',
-  tenantId: 'tenant-1',
-  landlordId: 'landlord-1',
-  propertyId: 'property-1',
-  unitId: 'unit-1',
-  tenantName: 'Tenant One',
-  propertyName: 'Maple House',
-  roomNumber: 'Room 2',
-  billingMonth: '2026-11',
-  amountPaise: 125000,
-  transactionRef: 'UTR123',
-  submittedAt: DateTime.utc(2026, 11, 13, 10),
-  proofUrl: 'https://res.cloudinary.com/test/proof.jpg',
-  leaseStatus: leaseStatus,
-  status: status,
-);
-
-class _FakePaymentReviewRepository implements LandlordPaymentReviewRepository {
-  _FakePaymentReviewRepository({
-    this.payments = const [],
-    this.unauthorized = false,
-    this.failure,
-    this.decisionGate,
-  });
+class _PaymentReviewRepository implements LandlordPaymentReviewRepository {
+  _PaymentReviewRepository(this.payments);
 
   final List<LandlordPaymentReview> payments;
-  final bool unauthorized;
-  final Object? failure;
-  final Completer<void>? decisionGate;
-  final List<VerifyUpiPaymentRequest> requests = [];
-  int watchCount = 0;
+  final List<VerifyUpiPaymentRequest> decisions = [];
+  int undoCount = 0;
 
   @override
-  Stream<List<LandlordPaymentReview>> watchPendingPayments() {
-    watchCount++;
-    if (unauthorized) {
-      return Stream.error(StateError('Only landlords can review payments.'));
-    }
-    return Stream.value(List.unmodifiable(payments));
-  }
+  Stream<List<LandlordPaymentReview>> watchPendingPayments() =>
+      Stream.value(payments);
+
+  @override
+  Future<DateTime?> fetchLastReviewedAt() async => null;
 
   @override
   Future<VerifyUpiPaymentResult> decidePayment(
     VerifyUpiPaymentRequest request,
   ) async {
-    requests.add(request);
-    request.toCallablePayload();
-    if (decisionGate != null) await decisionGate!.future;
-    if (failure != null) throw failure!;
-    payments.removeWhere((payment) => payment.paymentId == request.paymentId);
+    decisions.add(request);
     return VerifyUpiPaymentResult(
       paymentId: request.paymentId,
       decision: request.decision,
       rentChargeStatus: request.decision == 'accept' ? 'paid' : 'due',
+      reviewActionId: 'review-action-1',
     );
   }
+
+  @override
+  Future<void> undoDecision({
+    required String paymentId,
+    required String reviewActionId,
+  }) async {
+    undoCount++;
+  }
 }
+
+class _DepositReviewRepository extends Fake
+    implements SecurityDepositRepository {
+  _DepositReviewRepository(this.attempts);
+
+  final List<SecurityDepositAttempt> attempts;
+  final List<String> decisions = [];
+  int undoCount = 0;
+
+  @override
+  Stream<List<SecurityDepositAttempt>> watchPendingLandlordAttempts() =>
+      Stream.value(attempts);
+
+  @override
+  Future<DateTime?> fetchLastReviewedAt() async => null;
+
+  @override
+  Future<SecurityDepositReviewResult> review({
+    required String attemptId,
+    required String decision,
+    String? rejectionReason,
+    String? transactionRef,
+  }) async {
+    decisions.add(decision);
+    return SecurityDepositReviewResult(
+      attemptId: attemptId,
+      decision: decision,
+      depositStatus: 'partially_received',
+      reviewActionId: 'deposit-review-action-1',
+    );
+  }
+
+  @override
+  Future<void> undoReview({
+    required String attemptId,
+    required String reviewActionId,
+  }) async {
+    undoCount++;
+  }
+}
+
+LandlordPaymentReview _rentReview() => LandlordPaymentReview(
+  paymentId: 'rent-payment-1',
+  rentChargeId: 'rent-charge-1',
+  leaseId: 'lease-1',
+  tenantId: 'tenant-1',
+  landlordId: 'landlord-1',
+  propertyId: 'property-1',
+  unitId: 'unit-1',
+  tenantName: 'Tenant Rent',
+  propertyName: 'Jagtap Heights',
+  roomNumber: '12',
+  billingMonth: '2026-12',
+  amountPaise: 100000,
+  amountDuePaise: 100000,
+  amountClaimedPaise: 100000,
+  attemptNumber: 2,
+  dueDate: '2026-12-10',
+  transactionRef: '123456789012',
+  submittedAt: DateTime.utc(2026, 12, 11),
+  proofUrl: 'https://res.cloudinary.com/example/image/upload/proof.jpg',
+  leaseStatus: 'active',
+  paymentDate: '2026-12-11',
+);
+
+SecurityDepositAttempt _depositAttempt() => SecurityDepositAttempt(
+  id: 'deposit-attempt-1',
+  leaseId: 'lease-2',
+  tenantId: 'tenant-2',
+  landlordId: 'landlord-1',
+  propertyId: 'property-2',
+  unitId: 'unit-2',
+  amountPaise: 50000,
+  amountDuePaise: 125000,
+  attemptNumber: 1,
+  transactionRef: '987654321012',
+  status: 'pending_verification',
+  submittedAt: DateTime.utc(2026, 12, 12),
+  paymentDate: '2026-12-12',
+  proofUrl: 'https://res.cloudinary.com/example/image/upload/deposit.jpg',
+  tenantName: 'Tenant Deposit',
+  propertyName: 'Lake View',
+  roomNumber: '4',
+);

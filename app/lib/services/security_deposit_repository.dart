@@ -102,11 +102,20 @@ class SecurityDepositAttempt {
     required this.transactionRef,
     required this.status,
     required this.submittedAt,
+    required this.paymentDate,
     required this.proofUrl,
     required this.tenantName,
     required this.propertyName,
     required this.roomNumber,
+    this.amountDuePaise,
+    this.attemptNumber = 1,
     this.rejectionReason,
+    this.reviewedAt,
+    this.reviewedBy,
+    this.note,
+    this.screenshotAmountPaise,
+    this.amountMismatch = false,
+    this.duplicateUtrDetected = false,
   });
 
   final String id;
@@ -119,11 +128,20 @@ class SecurityDepositAttempt {
   final String transactionRef;
   final String status;
   final DateTime submittedAt;
+  final String paymentDate;
   final String proofUrl;
   final String tenantName;
   final String propertyName;
   final String roomNumber;
+  final int? amountDuePaise;
+  final int attemptNumber;
   final String? rejectionReason;
+  final DateTime? reviewedAt;
+  final String? reviewedBy;
+  final String? note;
+  final int? screenshotAmountPaise;
+  final bool amountMismatch;
+  final bool duplicateUtrDetected;
 
   factory SecurityDepositAttempt.fromDocument(
     DocumentSnapshot<Map<String, dynamic>> document,
@@ -141,11 +159,37 @@ class SecurityDepositAttempt {
     }
 
     final amount = data['amountPaise'];
+    final amountDuePaise = data['amountDuePaise'] ?? amount;
+    final attemptNumber = data['attemptNumber'] ?? 1;
+    final transactionRef = data['transactionRef'];
     final submittedAt = data['submittedAt'];
+    final paymentDate = data['paymentDate'];
     final proofData = data['proof'];
+    final note = data['note'];
+    final screenshotAmountPaise = data['screenshotAmountPaise'];
+    final amountMismatch = data['amountMismatch'] ?? false;
+    final duplicateUtrDetected = data['duplicateUtrDetected'] ?? false;
+    final reviewedAt = data['reviewedAt'];
+    final reviewedBy = data['reviewedBy'];
     if (amount is! int ||
         amount <= 0 ||
+        amountDuePaise is! int ||
+        amountDuePaise < amount ||
+        attemptNumber is! int ||
+        attemptNumber < 1 ||
+        transactionRef is! String ||
+        !RegExp(r'^\d{12}$').hasMatch(transactionRef.trim()) ||
         submittedAt is! Timestamp ||
+        (paymentDate != null &&
+            (paymentDate is! String ||
+                !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(paymentDate))) ||
+        (note != null && note is! String) ||
+        (reviewedAt != null && reviewedAt is! Timestamp) ||
+        (reviewedBy != null && reviewedBy is! String) ||
+        (screenshotAmountPaise != null &&
+            (screenshotAmountPaise is! int || screenshotAmountPaise <= 0)) ||
+        amountMismatch is! bool ||
+        duplicateUtrDetected is! bool ||
         proofData is! Map ||
         !const {
           'pending_verification',
@@ -179,9 +223,12 @@ class SecurityDepositAttempt {
       propertyId: requiredString('propertyId'),
       unitId: requiredString('unitId'),
       amountPaise: amount,
-      transactionRef: requiredString('transactionRef'),
+      transactionRef: transactionRef.trim(),
       status: data['status'] as String,
       submittedAt: submittedAt.toDate(),
+      paymentDate: paymentDate is String
+          ? paymentDate
+          : _formatDate(submittedAt.toDate()),
       proofUrl: proofUrl as String,
       tenantName: data['tenantName'] is String
           ? (data['tenantName'] as String).trim()
@@ -192,9 +239,22 @@ class SecurityDepositAttempt {
       roomNumber: data['roomNumber'] is String
           ? (data['roomNumber'] as String).trim()
           : '',
+      amountDuePaise: amountDuePaise,
+      attemptNumber: attemptNumber,
       rejectionReason: rejectionReason as String?,
+      reviewedAt: (reviewedAt as Timestamp?)?.toDate(),
+      reviewedBy: reviewedBy as String?,
+      note: note as String?,
+      screenshotAmountPaise: screenshotAmountPaise as int?,
+      amountMismatch: amountMismatch,
+      duplicateUtrDetected: duplicateUtrDetected,
     );
   }
+
+  static String _formatDate(DateTime date) =>
+      '${date.year.toString().padLeft(4, '0')}-'
+      '${date.month.toString().padLeft(2, '0')}-'
+      '${date.day.toString().padLeft(2, '0')}';
 }
 
 class PreparedSecurityDepositUpload {
@@ -207,6 +267,49 @@ class PreparedSecurityDepositUpload {
   final String uploadIntentId;
   final Uri uploadUri;
   final String uploadToken;
+}
+
+class SecurityDepositReviewResult {
+  const SecurityDepositReviewResult({
+    required this.attemptId,
+    required this.decision,
+    required this.depositStatus,
+    required this.reviewActionId,
+  });
+
+  final String attemptId;
+  final String decision;
+  final String depositStatus;
+  final String reviewActionId;
+
+  factory SecurityDepositReviewResult.fromCallableResponse(
+    Object? response, {
+    required String attemptId,
+    required String decision,
+  }) {
+    if (response is! Map ||
+        response['success'] != true ||
+        response['attemptId'] != attemptId ||
+        response['decision'] != decision) {
+      throw StateError(
+        'reviewSecurityDepositPayment returned an invalid response.',
+      );
+    }
+    final status = response['depositStatus'];
+    final reviewActionId = response['reviewActionId'];
+    if (!const {'unpaid', 'partially_received', 'received'}.contains(status) ||
+        (reviewActionId != null && reviewActionId is! String)) {
+      throw StateError(
+        'reviewSecurityDepositPayment returned an invalid response.',
+      );
+    }
+    return SecurityDepositReviewResult(
+      attemptId: attemptId,
+      decision: decision,
+      depositStatus: status as String,
+      reviewActionId: reviewActionId as String? ?? '',
+    );
+  }
 }
 
 abstract interface class SecurityDepositRepository {
@@ -241,12 +344,23 @@ abstract interface class SecurityDepositRepository {
     required String idempotencyKey,
     required int amountPaise,
     required String transactionRef,
+    required String paymentDate,
+    required String note,
+    required int? screenshotAmountPaise,
   });
 
-  Future<void> review({
+  Future<DateTime?> fetchLastReviewedAt();
+
+  Future<SecurityDepositReviewResult> review({
     required String attemptId,
     required String decision,
     String? rejectionReason,
+    String? transactionRef,
+  });
+
+  Future<void> undoReview({
+    required String attemptId,
+    required String reviewActionId,
   });
 }
 
@@ -338,11 +452,27 @@ class FirebaseSecurityDepositRepository implements SecurityDepositRepository {
         .where('status', isEqualTo: 'pending_verification')
         .orderBy('submittedAt')
         .snapshots()
-        .map((snapshot) {
+        .asyncMap((snapshot) async {
           _requireSameAccount(uid);
-          return snapshot.docs
-              .map(SecurityDepositAttempt.fromDocument)
-              .toList(growable: false);
+          final attempts = await Future.wait(
+            snapshot.docs.map((document) async {
+              final attempt = SecurityDepositAttempt.fromDocument(document);
+              final deposit = await _firestore
+                  .collection('securityDeposits')
+                  .doc(attempt.leaseId)
+                  .get();
+              _requireSameAccount(uid);
+              if (!deposit.exists ||
+                  deposit.data()?['landlordId'] != uid ||
+                  deposit.data()?['pendingAttemptId'] != attempt.id) {
+                throw const FormatException(
+                  'A pending deposit attempt is not linked to its deposit.',
+                );
+              }
+              return attempt;
+            }),
+          );
+          return attempts;
         });
   }
 
@@ -423,7 +553,20 @@ class FirebaseSecurityDepositRepository implements SecurityDepositRepository {
       body: bytes,
     );
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw StateError('Proof upload failed. Please choose the image again.');
+      String? serverMessage;
+      try {
+        final body = jsonDecode(response.body);
+        if (body is Map && body['error'] is String) {
+          serverMessage = (body['error'] as String).trim();
+        }
+      } on FormatException {
+        // Use the HTTP status when the server does not return JSON.
+      }
+      throw StateError(
+        serverMessage?.isNotEmpty == true
+            ? serverMessage!
+            : 'Proof upload failed (HTTP ${response.statusCode}).',
+      );
     }
     final body = jsonDecode(response.body);
     if (body is! Map ||
@@ -440,6 +583,9 @@ class FirebaseSecurityDepositRepository implements SecurityDepositRepository {
     required String idempotencyKey,
     required int amountPaise,
     required String transactionRef,
+    required String paymentDate,
+    required String note,
+    required int? screenshotAmountPaise,
   }) async {
     final result = await _functions
         .httpsCallable('submitSecurityDepositPayment')
@@ -449,29 +595,93 @@ class FirebaseSecurityDepositRepository implements SecurityDepositRepository {
           'idempotencyKey': idempotencyKey,
           'amountPaise': amountPaise,
           'transactionRef': transactionRef.trim(),
+          'paymentDate': paymentDate,
+          'note': note.trim(),
+          'screenshotAmountPaise': screenshotAmountPaise,
         });
     return result.data;
   }
 
   @override
-  Future<void> review({
+  Future<DateTime?> fetchLastReviewedAt() async {
+    final uid = authenticatedUid;
+    final collection = _firestore.collection('securityDepositAttempts');
+    final snapshots = await Future.wait([
+      collection
+          .where('landlordId', isEqualTo: uid)
+          .orderBy('lastReviewedAt', descending: true)
+          .limit(1)
+          .get(),
+      collection
+          .where('landlordId', isEqualTo: uid)
+          .orderBy('reviewedAt', descending: true)
+          .limit(1)
+          .get(),
+    ]);
+    _requireSameAccount(uid);
+    DateTime? latest;
+    for (final snapshot in snapshots) {
+      if (snapshot.docs.isEmpty) continue;
+      final data = snapshot.docs.first.data();
+      final reviewedAt = data['lastReviewedAt'] ?? data['reviewedAt'];
+      if (reviewedAt is! Timestamp) {
+        throw const FormatException(
+          'The most recent deposit review timestamp is invalid.',
+        );
+      }
+      final value = reviewedAt.toDate();
+      if (latest == null || value.isAfter(latest)) latest = value;
+    }
+    return latest;
+  }
+
+  @override
+  Future<SecurityDepositReviewResult> review({
     required String attemptId,
     required String decision,
     String? rejectionReason,
+    String? transactionRef,
   }) async {
     final payload = <String, Object?>{
       'attemptId': attemptId,
       'decision': decision,
       if (decision == 'reject') 'rejectionReason': rejectionReason?.trim(),
+      if (transactionRef != null) 'transactionRef': transactionRef.trim(),
     };
-    await _functions
+    final response = await _functions
         .httpsCallable('reviewSecurityDepositPayment')
-        .call<Map<String, dynamic>>(payload);
+        .call<Object?>(payload);
+    return SecurityDepositReviewResult.fromCallableResponse(
+      response.data,
+      attemptId: attemptId,
+      decision: decision,
+    );
+  }
+
+  @override
+  Future<void> undoReview({
+    required String attemptId,
+    required String reviewActionId,
+  }) async {
+    final response = await _functions
+        .httpsCallable('undoSecurityDepositPaymentReview')
+        .call<Object?>({
+          'attemptId': attemptId,
+          'reviewActionId': reviewActionId,
+        });
+    final data = response.data;
+    if (data is! Map ||
+        data['success'] != true ||
+        data['attemptId'] != attemptId) {
+      throw StateError(
+        'undoSecurityDepositPaymentReview returned an invalid response.',
+      );
+    }
   }
 
   static bool _isAllowedUploadUri(Uri uri) {
     if (uri.scheme == 'https' && uri.host.isNotEmpty) return true;
     return uri.scheme == 'http' &&
-        (uri.host == 'localhost' || uri.host == '127.0.0.1');
+        const {'localhost', '127.0.0.1', '10.0.2.2'}.contains(uri.host);
   }
 }

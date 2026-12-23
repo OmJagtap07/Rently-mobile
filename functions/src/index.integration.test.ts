@@ -18,6 +18,7 @@ import type {
   Timestamp as FirestoreTimestamp,
 } from "firebase-admin/firestore";
 import {createHmac, randomUUID} from "crypto";
+import {rentDueDateForBillingMonth} from "./rent_due_dates.js";
 
 jest.setTimeout(30000);
 
@@ -107,7 +108,11 @@ async function propertyFinancialRevision(propertyId: string): Promise<number> {
  */
 async function createUser(role: Role): Promise<TestUser> {
   const uid = `phase3-${role}-${randomUUID()}`;
-  await auth().createUser({uid});
+  await auth().createUser({
+    uid,
+    email: `${uid}@example.test`,
+    emailVerified: true,
+  });
   await auth().setCustomUserClaims(uid, {role});
 
   const customToken = await auth().createCustomToken(uid);
@@ -225,7 +230,7 @@ async function createBillingLease(): Promise<string> {
       landlordId: fixture.landlord.uid,
       propertyId: fixture.propertyId,
       unitId: fixture.occupiedUnitId,
-      joiningDate: "2026-01-01",
+      joiningDate: "2026-01-10",
       currentBaseRent: 125000,
       status: "active",
       createdAt: now,
@@ -264,6 +269,11 @@ async function addRentChargeDraft(
   ];
   const subtotal = lineItems.reduce((sum, item) => sum + item.amount, 0);
   const now = admin.firestore.FieldValue.serverTimestamp();
+  const lease = await firestore().collection("leases").doc(leaseId).get();
+  const dueDay = lease.get("rentDueDay") ??
+    Number((lease.get("joiningDate") as string).slice(8, 10));
+  const dueDate = rentDueDateForBillingMonth(billingMonth, dueDay);
+  if (!dueDate) throw new Error("Test lease has an invalid rent due day.");
 
   await firestore().collection("rentCharges").doc(rentChargeId).set({
     leaseId,
@@ -277,7 +287,7 @@ async function addRentChargeDraft(
     lateFineTotal: 0,
     adjustmentTotal: 0,
     total: subtotal,
-    dueDate: `${billingMonth}-10`,
+    dueDate,
     status: "draft",
     createdAt: now,
     updatedAt: now,
@@ -798,6 +808,62 @@ describe("createJoinRequest emulator integration", () => {
       );
     });
 
+  it("stores validated rental application details", async () => {
+    const response = await callFunction(
+      "createJoinRequest",
+      fixture.tenant,
+      {
+        propertyId: fixture.propertyId,
+        message: "I would like to move in next month.",
+        applicationDetails: {
+          fullName: "Phase 3 Applicant",
+          phoneNumber: "9876543210",
+          peopleStaying: "2",
+          expectedMoveInDate: "2027-01-01",
+          occupation: "student",
+          organizationName: "Example University",
+        },
+      }
+    );
+
+    expect(response.error).toBeUndefined();
+    const request = await firestore()
+      .collection("joinRequests")
+      .doc(response.result?.joinRequestId as string)
+      .get();
+    expect(request.data()).toMatchObject({
+      tenantName: "Phase 3 Applicant",
+      tenantPhone: "9876543210",
+      message: "I would like to move in next month.",
+      applicationDetails: {
+        peopleStaying: "2",
+        expectedMoveInDate: "2027-01-01",
+        occupation: "student",
+        organizationName: "Example University",
+      },
+    });
+  });
+
+  it("rejects malformed rental application details", async () => {
+    const response = await callFunction(
+      "createJoinRequest",
+      fixture.tenant,
+      {
+        propertyId: fixture.propertyId,
+        applicationDetails: {
+          fullName: "Applicant",
+          phoneNumber: "123",
+          peopleStaying: "2",
+          expectedMoveInDate: "2027-02-31",
+          occupation: "student",
+          organizationName: "",
+        },
+      }
+    );
+
+    expect(response.error?.status).toBe("INVALID_ARGUMENT");
+  });
+
   it(
     "returns the existing request for a duplicate pending application",
     async () => {
@@ -809,12 +875,36 @@ describe("createJoinRequest emulator integration", () => {
       const second = await callFunction(
         "createJoinRequest",
         fixture.tenant,
-        {propertyId: fixture.propertyId}
+        {
+          propertyId: fixture.propertyId,
+          applicationDetails: {
+            fullName: "Updated Applicant",
+            phoneNumber: "9876543210",
+            peopleStaying: "3",
+            expectedMoveInDate: "2027-01-01",
+            occupation: "working_professional",
+            organizationName: "Example Company",
+          },
+        }
       );
 
       expect(first.error).toBeUndefined();
       expect(second.error).toBeUndefined();
       expect(second.result?.joinRequestId).toBe(first.result?.joinRequestId);
+      const updatedRequest = await firestore()
+        .collection("joinRequests")
+        .doc(first.result?.joinRequestId as string)
+        .get();
+      expect(updatedRequest.data()).toMatchObject({
+        tenantName: "Updated Applicant",
+        tenantPhone: "9876543210",
+        applicationDetails: {
+          peopleStaying: "3",
+          expectedMoveInDate: "2027-01-01",
+          occupation: "working_professional",
+          organizationName: "Example Company",
+        },
+      });
       const requests = await firestore()
         .collection("joinRequests")
         .where("tenantId", "==", fixture.tenant.uid)
@@ -1085,6 +1175,10 @@ describe("acceptJoinRequest emulator integration", () => {
   it(
     "prepares deposit proof uploads against the Functions emulator route",
     async () => {
+      await firestore().collection("units")
+        .doc(fixture.vacantUnitId).update({
+          securityDepositRequiredPaise: 25_000,
+        });
       await firestore()
         .collection("properties")
         .doc(fixture.propertyId)
@@ -1105,7 +1199,6 @@ describe("acceptJoinRequest emulator integration", () => {
         {
           joinRequestId: requestId,
           unitId: fixture.vacantUnitId,
-          securityDepositRequiredPaise: 25_000,
         }
       );
       expect(accepted.error).toBeUndefined();
@@ -1137,6 +1230,10 @@ describe("acceptJoinRequest emulator integration", () => {
     "creates an active lease, occupies the unit, links the tenant, " +
       "and rejects requests",
     async () => {
+      await firestore().collection("units")
+        .doc(fixture.vacantUnitId).update({
+          securityDepositRequiredPaise: 25_000,
+        });
       const requestId = await addJoinRequest(
         fixture.tenant.uid,
         fixture.propertyId,
@@ -1156,7 +1253,6 @@ describe("acceptJoinRequest emulator integration", () => {
         {
           joinRequestId: requestId,
           unitId: fixture.vacantUnitId,
-          securityDepositRequiredPaise: 25_000,
         }
       );
 
@@ -1226,9 +1322,8 @@ describe("acceptJoinRequest emulator integration", () => {
       "acceptJoinRequest",
       fixture.otherLandlord,
       {
-      joinRequestId: requestId,
-      unitId: fixture.vacantUnitId,
-      securityDepositRequiredPaise: 0,
+        joinRequestId: requestId,
+        unitId: fixture.vacantUnitId,
       }
     );
 
@@ -1247,9 +1342,8 @@ describe("acceptJoinRequest emulator integration", () => {
       "acceptJoinRequest",
       fixture.landlord,
       {
-      joinRequestId: requestId,
-      unitId: fixture.occupiedUnitId,
-      securityDepositRequiredPaise: 0,
+        joinRequestId: requestId,
+        unitId: fixture.occupiedUnitId,
       }
     );
 
@@ -1268,9 +1362,8 @@ describe("acceptJoinRequest emulator integration", () => {
       "acceptJoinRequest",
       fixture.tenant,
       {
-      joinRequestId: requestId,
-      unitId: fixture.vacantUnitId,
-      securityDepositRequiredPaise: 0,
+        joinRequestId: requestId,
+        unitId: fixture.vacantUnitId,
       }
     );
 
@@ -1321,7 +1414,7 @@ describe("acceptJoinRequest emulator integration", () => {
         {
           joinRequestId: firstRequestId,
           unitId: fixture.vacantUnitId,
-          securityDepositRequiredPaise: 0,
+          joiningDate: "2026-01-17",
         }
       );
       const secondAcceptance = await callFunction(
@@ -1330,12 +1423,19 @@ describe("acceptJoinRequest emulator integration", () => {
         {
           joinRequestId: secondRequestId,
           unitId: fixture.occupiedUnitId,
-          securityDepositRequiredPaise: 0,
         }
       );
 
       expect(firstAcceptance.error).toBeUndefined();
       expect(secondAcceptance.error).toBeUndefined();
+      const firstLease = await firestore()
+        .collection("leases")
+        .doc(firstAcceptance.result?.leaseId as string)
+        .get();
+      expect(firstLease.data()).toMatchObject({
+        joiningDate: "2026-01-17",
+        rentDueDay: 17,
+      });
 
       const unavailableAttempt = await callFunction(
         "acceptJoinRequest",
@@ -1343,7 +1443,6 @@ describe("acceptJoinRequest emulator integration", () => {
         {
           joinRequestId: thirdRequestId,
           unitId: fixture.vacantUnitId,
-          securityDepositRequiredPaise: 0,
         }
       );
       expect(unavailableAttempt.error?.status).toBe("FAILED_PRECONDITION");
@@ -1385,7 +1484,6 @@ describe("acceptJoinRequest emulator integration", () => {
         {
           joinRequestId: thirdRequestId,
           unitId: fixture.vacantUnitId,
-          securityDepositRequiredPaise: 0,
         }
       );
       expect(finalAcceptance.error).toBeUndefined();
@@ -1712,8 +1810,82 @@ describe("rent-charge draft save emulator integration", () => {
 });
 
 describe("monthly rent-charge emulator integration", () => {
+  it("uses the joining-date day for legacy leases and permits landlord updates", async () => {
+    const leaseId = await createBillingLease();
+    const initialDraft = await callSaveRentChargeDraft(
+      fixture.landlord,
+      leaseId,
+      [{type: "rent", label: "Rent", amount: 125000}],
+    );
+    expect(initialDraft.error).toBeUndefined();
+    expect(
+      (await firestore().collection("rentCharges")
+        .doc(`${leaseId}_2026-11`).get()).get("dueDate"),
+    ).toBe("2026-11-10");
+
+    const updated = await callFunction(
+      "updateLeaseRentDueDay",
+      fixture.landlord,
+      {leaseId, rentDueDay: 31},
+    );
+    expect(updated.error).toBeUndefined();
+    expect(updated.result).toMatchObject({success: true, rentDueDay: 31});
+
+    const landlordDraft = await callSaveRentChargeDraft(
+      fixture.landlord,
+      leaseId,
+      [{type: "rent", label: "Rent", amount: 125000}],
+      "2026-12",
+    );
+    expect(landlordDraft.error).toBeUndefined();
+    expect(
+      (await firestore().collection("rentCharges")
+        .doc(`${leaseId}_2026-12`).get()).get("dueDate"),
+    ).toBe("2026-12-31");
+
+    const invalidDay = await callFunction(
+      "updateLeaseRentDueDay",
+      fixture.landlord,
+      {leaseId, rentDueDay: 32},
+    );
+    const otherLandlord = await callFunction(
+      "updateLeaseRentDueDay",
+      fixture.otherLandlord,
+      {leaseId, rentDueDay: 20},
+    );
+    expect(invalidDay.error?.status).toBe("INVALID_ARGUMENT");
+    expect(otherLandlord.error?.status).toBe("PERMISSION_DENIED");
+    expect(
+      (await firestore().collection("leases").doc(leaseId).get())
+        .get("rentDueDay"),
+    ).toBe(31);
+  });
+
+  it("recalculates an unfinalized draft from the current lease due day", async () => {
+    const leaseId = await createBillingLease();
+    const rentChargeId = await addRentChargeDraft(leaseId);
+    const changed = await callFunction(
+      "updateLeaseRentDueDay",
+      fixture.landlord,
+      {leaseId, rentDueDay: 15},
+    );
+    expect(changed.error).toBeUndefined();
+
+    const finalized = await callFunction(
+      "finalizeRentCharge",
+      fixture.landlord,
+      {rentChargeId},
+    );
+    expect(finalized.error).toBeUndefined();
+    expect(finalized.result?.dueDate).toBe("2026-11-15");
+    expect(
+      (await firestore().collection("rentCharges").doc(rentChargeId).get())
+        .get("dueDate"),
+    ).toBe("2026-11-15");
+  });
+
   it(
-    "finalizes a bill using integer paise and the tenth as its due date",
+    "finalizes a bill using integer paise and the lease due day",
     async () => {
       const leaseId = await createBillingLease();
       const rentChargeId = await addRentChargeDraft(leaseId);
@@ -1997,7 +2169,7 @@ describe("monthly rent-charge emulator integration", () => {
     ).toBe("draft");
   });
 
-  it("rejects a draft with a due date other than the tenth", async () => {
+  it("replaces a stale draft due date with the current lease due day", async () => {
     const leaseId = await createBillingLease();
     const rentChargeId = await addRentChargeDraft(leaseId, {
       dueDate: "2026-11-11",
@@ -2009,13 +2181,13 @@ describe("monthly rent-charge emulator integration", () => {
       {rentChargeId}
     );
 
-    expect(response.error?.status).toBe("FAILED_PRECONDITION");
+    expect(response.error).toBeUndefined();
     const bill = await firestore()
       .collection("rentCharges")
       .doc(rentChargeId)
       .get();
-    expect(bill.data()?.status).toBe("draft");
-    expect(bill.data()?.dueDate).toBe("2026-11-11");
+    expect(bill.data()?.status).toBe("overdue");
+    expect(bill.data()?.dueDate).toBe("2026-11-10");
   });
 
   it("rejects negative line-item amounts during finalization", async () => {

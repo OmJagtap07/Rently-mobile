@@ -14,7 +14,16 @@
 
 Every row below is classified 🟢 (direct client write, rules-enforced) or 🔒 (Cloud Function only, rules deny direct client writes to the affected fields/collection).
 
-### 0.1 Field-allowlist convention (applies to every 🟢 "update" row below)
+### 0.1 Verified identity requirement
+
+Email/password accounts must verify their Firebase Auth email before completing
+onboarding or accessing role-protected app data. Google sign-in is accepted only
+when Firebase's ID token reports `email_verified: true`. The client gate is a
+usability control; `completeOnboarding`, role-protected callables, and Firestore
+role helpers enforce the same requirement server-side. A role claim alone is
+not sufficient authorization.
+
+### 0.2 Field-allowlist convention (applies to every 🟢 "update" row below)
 
 A 🟢 update permission never means "any field on this document." Every such row is enforced in `firestore.rules` with a field-diff allowlist — comparing `request.resource.data.diff(resource.data).affectedKeys()` against an explicit allowed set — so a client can't smuggle an unrelated field change into an otherwise-legitimate write (e.g. updating `currentBaseRent` while also silently changing `tenantId`). This applies to every 🟢 update row in §1–§8, not just the ones that call it out by name; where a section below says "update `X`," read that as "update `X` and *only* `X` (plus `updatedAt`), enforced by allowlist."
 
@@ -94,10 +103,11 @@ payment information.
 | Read | 🟢 own-property | 🟢 own |
 | Update `status`/`endDate`/`endReason`/`endedBy` | 🔒 `endLease()` only | — |
 | Update `currentBaseRent` | 🟢 own-property lease, **only while `status == 'active'`** | — |
+| Update `rentDueDay` | 🔒 `updateLeaseRentDueDay()` only; validates owner, active lease, and day 1–31 | — |
 | Update any other field | — | — |
 | Delete | — | — |
 
-Both creation and termination are 🔒 because each must atomically touch `leases` + `units` + `users` (see the transaction steps in `cloud-functions.md`). `currentBaseRent` is the one field that's a genuinely isolated change — updating it doesn't need to touch any other document (per schema.md §5.1, it only affects *future* bills, which don't exist yet) — so it's safely 🟢.
+Both creation and termination are 🔒 because each must atomically touch `leases` + `units` + `users` (see the transaction steps in `cloud-functions.md`). `currentBaseRent` is the only lease field directly editable by a landlord through Firestore Rules. The rent due day is updated through its owner-checked callable; finalized bills remain unchanged.
 
 ---
 
@@ -106,6 +116,8 @@ Both creation and termination are 🔒 because each must atomically touch `lease
 | Operation | Landlord | Tenant |
 |---|---|---|
 | Create (`draft`) | 🟢 own-property lease | — |
+| Create/update `landlordBillingSettings/{landlordId}` | 🔒 billing-cycle callables only | — |
+| Send manual overdue reminder | 🔒 `sendRentReminder()` only | — |
 | Update `lineItems`/`subtotal`/`total` while `status == 'draft'` | 🟢 own | — |
 | Read | 🟢 own-property | 🟢 own |
 | `draft` → `finalized` | 🔒 `finalizeRentCharge()` only | — |
@@ -116,13 +128,14 @@ Both creation and termination are 🔒 because each must atomically touch `lease
 | `due` → `overdue`, `finalized` → `due` | 🔒 scheduled job only | — |
 | Delete | — | — |
 
-Draft creation stores the billing-month due date (the 10th) and a provisional
-`total` equal to `subtotal`. Drafts allow at most 10 line items; Rules validate
-each item's exact shape, type, and integer-paise amount, the subtotal sum, and
-the provisional total. Draft edits may update `lineItems`, `subtotal`, and
-`total` together, but must still satisfy the same validation. Finalization
-revalidates the line items server-side and writes the authoritative totals and
-due date.
+Draft creation stores a due date computed from the active lease's `rentDueDay`
+(initially the joining-date day) and a provisional `total` equal to `subtotal`.
+Drafts allow at most 10 line items; writes are callable-only and the backend
+validates each item's exact shape, type, and integer-paise amount, the subtotal
+sum, and the provisional total. Draft edits may update `lineItems`, `subtotal`,
+`total`, and the provisional `dueDate` together. Finalization recalculates the
+due date from the current lease setting; finalized due dates remain historical
+snapshots.
 
 ### 6.1 Subcollection `fineApplications`
 
@@ -150,6 +163,8 @@ Both paths are 🔒, not just the automatic one — a manual fine still has to u
 | Create UPI payment | 🔒 `createUpiPayment()` only | 🔒 `createUpiPayment()` only |
 | Read | 🟢 own-property | 🟢 own |
 | Update `status` → `verified`/`rejected` (method `upi_qr`) | 🔒 `verifyUpiPayment()` only, owning landlord | — |
+| Undo review decision | 🔒 `undoUpiPaymentReview()` only, same owning landlord within 10 seconds | — |
+| Read/write `reviewEvents` subcollection | 🔒 backend only | 🔒 backend only |
 | Update payment, proof, snapshots, or cleanup state | 🔒 backend only | 🔒 backend only |
 | Delete | — | — |
 
@@ -172,6 +187,13 @@ lease under schema.md §§3 and 5 (ending a lease clears its `currentLeaseId`).
 Mismatched or missing linked records are rejected. Payment IDs copied
 into denormalized fields are not sufficient evidence of ownership.
 
+Review decisions record `reviewedBy`, `reviewedAt`, `lastReviewedAt`, and an
+opaque action token. Undo is a separate transaction: it checks the token,
+owner, expiry, payment/bill state, and pending rejected-proof cleanup before
+restoring `pending_verification`/`payment_pending`. If cleanup has started or
+the financial state changed, undo is denied. Decisions and undo actions remain
+in the server-only payment review event history.
+
 `paymentUploadIntents`, `rentCharges/{id}/upiReferences`, and
 `paymentProofCleanupOutbox` are server-only. The tenant receives a scoped
 10-minute upload token only after `preparePaymentProofUpload()` authorizes an
@@ -184,15 +206,12 @@ upload token, and cannot be consumed after expiry. Cloudinary upload success
 does not create a payment or mark a bill paid. No cleanup task may delete
 proof referenced by a verified payment.
 
-`createUpiPayment()` requires a trimmed 6–30 character ASCII alphanumeric UTR;
-the trimmed submitted value is stored and its uppercase form is used for
-per-bill uniqueness. Only the owning landlord may approve or reject a payment
-through `verifyUpiPayment()`, using one of the frozen rejection reason codes.
-For the six predefined reasons, `rejectionExplanation` must be absent and a
-supplied value, including a blank string, is rejected. The `other` reason
-requires a trimmed 10–500 character explanation, which alone is retained and
-shown with the selected reason to the tenant. A rejection alone must not
-assign or imply a fraud label.
+`createUpiPayment()` requires a trimmed 12-digit UTR. Only the owning landlord
+may approve or reject through `verifyUpiPayment()` using a supported reason
+code; an optional 1–500 character note may accompany any rejection. The same
+landlord can undo the committed decision within 10 seconds if no subsequent
+state change makes reversal unsafe. A rejection alone must not assign or imply
+a fraud label.
 
 For all property financial reports, the centrally defined IANA reporting
 timezone is `Asia/Kolkata` (India Standard Time, UTC+05:30); it is an
@@ -231,6 +250,7 @@ clients additional write access.
 | Read `securityDepositAttempts/{attemptId}` | 🟢 own property | 🟢 own lease | — |
 | Read attempt `events` subcollection | 🟢 owning landlord | 🟢 owning tenant | — |
 | Create, update, or delete aggregate, attempt, or event | 🔒 backend callables only | 🔒 backend callables only | — |
+| Undo review decision | 🔒 `undoSecurityDepositPaymentReview()` only, same owning landlord within 10 seconds | — | — |
 | Read/write `securityDepositUtrClaims` | 🔒 backend only | 🔒 backend only | 🔒 backend only |
 
 `securityDeposits` and attempt documents are readable only where their
@@ -245,7 +265,8 @@ as lease activation, with zero verified amount. `prepareSecurityDepositProofUplo
 and `submitSecurityDepositPayment()` are tenant-only and independently verify
 the caller's active lease and ownership. Only `reviewSecurityDepositPayment()`
 can accept or reject an attempt, and it requires the authenticated UID to own
-the linked property and lease. Firestore Rules deny direct client writes to
+the linked property and lease. Undo reopens the attempt only if the deposit
+balance and pending slot have not changed. Firestore Rules deny direct client writes to
 the aggregate, attempts, audit events, and uniqueness claims. Deposit
 operations do not write rent charges or ordinary payment documents.
 

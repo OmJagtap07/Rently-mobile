@@ -1,51 +1,113 @@
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_functions/cloud_functions.dart';
-import 'package:google_sign_in/google_sign_in.dart' as gsign;
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 
 import '../notifications/notification_service.dart';
 
-class AuthService {
-  final FirebaseAuth _auth = FirebaseAuth.instance;
-  final FirebaseFunctions _functions = FirebaseFunctions.instance;
-  final gsign.GoogleSignIn _googleSignIn = gsign.GoogleSignIn();
+abstract interface class AuthenticationService {
+  Future<UserCredential> registerWithEmail(String email, String password);
 
+  Future<UserCredential> signInWithEmail(String email, String password);
+
+  Future<UserCredential?> signInWithGoogle();
+
+  Future<void> sendPasswordResetEmail(String email);
+
+  Future<void> sendEmailVerification();
+
+  Future<bool> reloadCurrentUser();
+
+  Future<void> signOut();
+}
+
+class AuthService implements AuthenticationService {
+  AuthService({FirebaseAuth? auth, FirebaseFunctions? functions})
+    : _auth = auth ?? FirebaseAuth.instance,
+      _functions = functions ?? FirebaseFunctions.instance;
+
+  final FirebaseAuth _auth;
+  final FirebaseFunctions _functions;
+
+  static Future<void>? _googleInitialization;
+
+  static Future<void> initializeGoogleSignIn() async {
+    if (kIsWeb) return;
+    _googleInitialization ??= GoogleSignIn.instance.initialize();
+    await _googleInitialization;
+  }
+
+  @override
   Future<UserCredential> registerWithEmail(
     String email,
     String password,
   ) async {
-    return await _auth.createUserWithEmailAndPassword(
-      email: email,
+    final credential = await _auth.createUserWithEmailAndPassword(
+      email: email.trim(),
+      password: password,
+    );
+    final user = credential.user;
+    if (user == null) {
+      throw StateError('Firebase did not return the newly created user.');
+    }
+    await user.sendEmailVerification();
+    return credential;
+  }
+
+  @override
+  Future<UserCredential> signInWithEmail(String email, String password) {
+    return _auth.signInWithEmailAndPassword(
+      email: email.trim(),
       password: password,
     );
   }
 
-  Future<UserCredential> signInWithEmail(String email, String password) async {
-    return await _auth.signInWithEmailAndPassword(
-      email: email,
-      password: password,
-    );
-  }
-
+  @override
   Future<UserCredential?> signInWithGoogle() async {
+    if (kIsWeb) {
+      return _auth.signInWithPopup(GoogleAuthProvider());
+    }
+
+    await initializeGoogleSignIn();
     try {
-      final gsign.GoogleSignInAccount? googleUser = await _googleSignIn
-          .signIn();
-      if (googleUser == null) return null;
-
-      final gsign.GoogleSignInAuthentication googleAuth =
-          await googleUser.authentication;
-
-      final OAuthCredential credential = GoogleAuthProvider.credential(
-        accessToken: googleAuth.accessToken,
-        idToken: googleAuth.idToken,
+      final googleUser = await GoogleSignIn.instance.authenticate();
+      final idToken = googleUser.authentication.idToken;
+      if (idToken == null || idToken.isEmpty) {
+        throw StateError('Google did not return an ID token.');
+      }
+      return await _auth.signInWithCredential(
+        GoogleAuthProvider.credential(idToken: idToken),
       );
-
-      return await _auth.signInWithCredential(credential);
-    } catch (e) {
-      debugPrint('Google sign-in error: $e');
+    } on GoogleSignInException catch (error) {
+      if (error.code == GoogleSignInExceptionCode.canceled) return null;
       rethrow;
     }
+  }
+
+  @override
+  Future<void> sendPasswordResetEmail(String email) {
+    return _auth.sendPasswordResetEmail(email: email.trim());
+  }
+
+  @override
+  Future<void> sendEmailVerification() async {
+    final user = _auth.currentUser;
+    if (user == null) {
+      throw StateError('Sign in before requesting email verification.');
+    }
+    if (user.emailVerified) return;
+    await user.sendEmailVerification();
+  }
+
+  @override
+  Future<bool> reloadCurrentUser() async {
+    final user = _auth.currentUser;
+    if (user == null) return false;
+    await user.reload();
+    final refreshedUser = _auth.currentUser;
+    if (refreshedUser == null || !refreshedUser.emailVerified) return false;
+    await refreshedUser.getIdToken(true);
+    return true;
   }
 
   Future<void> completeOnboarding({
@@ -53,27 +115,27 @@ class AuthService {
     required String fullName,
     required String phone,
   }) async {
-    try {
-      final callable = _functions.httpsCallable('completeOnboarding');
-      await callable.call({'role': role, 'fullName': fullName, 'phone': phone});
-      await _auth.currentUser?.getIdToken(true);
-    } catch (e) {
-      debugPrint('Onboarding error: $e');
-      rethrow;
-    }
+    final callable = _functions.httpsCallable('completeOnboarding');
+    await callable.call({'role': role, 'fullName': fullName, 'phone': phone});
+    await _auth.currentUser?.getIdToken(true);
   }
 
+  @override
   Future<void> signOut() async {
     try {
       await NotificationService.instance.unregisterCurrentToken();
     } catch (error) {
       debugPrint('Device-token cleanup will be retried after sign-in: $error');
-    } finally {
+    }
+
+    if (!kIsWeb && _googleInitialization != null) {
       try {
-        await _googleSignIn.signOut();
+        await GoogleSignIn.instance.signOut();
       } finally {
         await _auth.signOut();
       }
+    } else {
+      await _auth.signOut();
     }
   }
 }

@@ -4,15 +4,16 @@ class RentlyPalette {
   const RentlyPalette._();
 
   static const evergreen = Color(0xFF0C4A42);
+  static const evergreenHover = Color(0xFF093832);
   static const evergreenDeep = Color(0xFF00322C);
-  static const evergreenLight = Color(0xFFB5EEE2);
-  static const warmNeutral = Color(0xFFFAF9F7);
-  static const warmSurface = Color(0xFFF4F3F1);
+  static const evergreenLight = Color(0xFFE6F2EF);
+  static const warmNeutral = Color(0xFFFAF9F6);
+  static const warmSurface = Color(0xFFFFFFFF);
+  static const border = Color(0xFFE5E4E0);
+  static const text = Color(0xFF1A1C1B);
+  static const muted = Color(0xFF5C615E);
   static const gold = Color(0xFF735C00);
   static const goldLight = Color(0xFFFFE088);
-  static const darkBackground = Color(0xFF111715);
-  static const darkSurface = Color(0xFF1A211E);
-  static const darkSurfaceRaised = Color(0xFF232B27);
 }
 
 class RentlySpacing {
@@ -53,40 +54,14 @@ class RentlyTheme {
       error: Color(0xFFBA1A1A),
       onError: Colors.white,
       surface: RentlyPalette.warmNeutral,
-      onSurface: Color(0xFF1A1C1B),
-      onSurfaceVariant: Color(0xFF404946),
-      outline: Color(0xFF707976),
-      outlineVariant: Color(0xFFBFC8C5),
+      onSurface: RentlyPalette.text,
+      onSurfaceVariant: RentlyPalette.muted,
+      outline: RentlyPalette.muted,
+      outlineVariant: RentlyPalette.border,
     ),
     background: RentlyPalette.warmNeutral,
-    surface: Colors.white,
+    surface: RentlyPalette.warmSurface,
     surfaceRaised: RentlyPalette.warmSurface,
-  );
-
-  static ThemeData get dark => _buildTheme(
-    brightness: Brightness.dark,
-    colorScheme: const ColorScheme.dark(
-      primary: Color(0xFF99D1C6),
-      onPrimary: Color(0xFF003730),
-      primaryContainer: RentlyPalette.evergreen,
-      onPrimaryContainer: RentlyPalette.evergreenLight,
-      secondary: Color(0xFFE9C349),
-      onSecondary: Color(0xFF3D3000),
-      secondaryContainer: Color(0xFF574500),
-      onSecondaryContainer: RentlyPalette.goldLight,
-      tertiary: Color(0xFF64DCC4),
-      onTertiary: Color(0xFF00382F),
-      error: Color(0xFFFFB4AB),
-      onError: Color(0xFF690005),
-      surface: RentlyPalette.darkSurface,
-      onSurface: Color(0xFFE3E2E0),
-      onSurfaceVariant: Color(0xFFC1C9C5),
-      outline: Color(0xFF89938E),
-      outlineVariant: Color(0xFF414A46),
-    ),
-    background: RentlyPalette.darkBackground,
-    surface: RentlyPalette.darkSurface,
-    surfaceRaised: RentlyPalette.darkSurfaceRaised,
   );
 
   static ThemeData _buildTheme({

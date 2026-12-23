@@ -176,6 +176,44 @@ function createDelivery(
 }
 
 /**
+ * Builds the durable tenant notification for a rent bill becoming available.
+ * @param {string} chargeId Rent-charge document ID
+ * @param {string} tenantId Tenant receiving the notification
+ * @param {string} billingMonth Billing month in YYYY-MM format
+ * @param {number} amount Total bill amount in paise
+ * @param {"finalized"|"due"|"overdue"} status Current bill lifecycle status
+ * @return {object} Deterministic notification and delivery records
+ */
+export function createRentChargeNotification(
+  chargeId: string,
+  tenantId: string,
+  billingMonth: string,
+  amount: number,
+  status: "finalized" | "due" | "overdue",
+): {
+  notificationId: string;
+  notification: NotificationData;
+  delivery: DeliveryData;
+} {
+  const notificationType = status === "overdue" ? "overdue_rent" : "rent_due";
+  const notificationId = stableId(notificationType, chargeId);
+  return {
+    notificationId,
+    notification: createNotification(
+      tenantId,
+      "tenant",
+      notificationType,
+      status === "overdue" ? "Rent bill overdue" : "Rent bill available",
+      status === "overdue" ?
+        `Your ${billingMonth} rent bill is overdue: ${formatPaise(amount)}.` :
+        `Your ${billingMonth} rent bill is ${formatPaise(amount)}.`,
+      {type: "rentCharge", id: chargeId},
+    ),
+    delivery: createDelivery(notificationId, tenantId),
+  };
+}
+
+/**
  * Builds the durable landlord notification and delivery outbox for a payment.
  * @param {string} paymentId Submitted payment document ID
  * @param {string} landlordId Owning landlord
@@ -213,12 +251,16 @@ export function createPaymentProofSubmittedNotification(
 export function createPaymentAcceptedNotification(
   paymentId: string,
   tenantId: string,
+  reviewActionId?: string,
 ): {
   notificationId: string;
   notification: NotificationData;
   delivery: DeliveryData;
 } {
-  const notificationId = stableId("payment_accepted", paymentId);
+  const notificationId = stableId(
+    "payment_accepted",
+    reviewActionId ? `${paymentId}:${reviewActionId}` : paymentId,
+  );
   return {
     notificationId,
     notification: createNotification(
@@ -246,12 +288,16 @@ export function createPaymentRejectedNotification(
   tenantId: string,
   reason: string,
   explanation?: string,
+  reviewActionId?: string,
 ): {
   notificationId: string;
   notification: NotificationData;
   delivery: DeliveryData;
 } {
-  const notificationId = stableId("payment_rejected", paymentId);
+  const notificationId = stableId(
+    "payment_rejected",
+    reviewActionId ? `${paymentId}:${reviewActionId}` : paymentId,
+  );
   const explanationText = explanation ? ` Details: ${explanation}` : "";
   return {
     notificationId,
@@ -320,6 +366,12 @@ export async function run25thLandlordReminder(
   );
 
   for (const landlordId of landlords) {
+    const billingSettings = await db
+      .collection("landlordBillingSettings")
+      .doc(landlordId)
+      .get();
+    if (billingSettings.exists) continue;
+
     const notificationId = stableId(
       "prepare_bill_reminder",
       landlordId,
