@@ -1,3 +1,5 @@
+import 'backend.dart';
+
 import 'dart:typed_data';
 import 'dart:convert';
 
@@ -490,7 +492,7 @@ class FirebaseSecurityDepositRepository implements SecurityDepositRepository {
     required int bytes,
   }) async {
     final result = await _functions
-        .httpsCallable('prepareSecurityDepositProofUpload')
+        .backendCallable('prepareSecurityDepositProofUpload')
         .call<Map<String, dynamic>>({
           'leaseId': leaseId,
           'idempotencyKey': idempotencyKey,
@@ -588,7 +590,7 @@ class FirebaseSecurityDepositRepository implements SecurityDepositRepository {
     required int? screenshotAmountPaise,
   }) async {
     final result = await _functions
-        .httpsCallable('submitSecurityDepositPayment')
+        .backendCallable('submitSecurityDepositPayment')
         .call<Map<String, dynamic>>({
           'leaseId': leaseId,
           'uploadIntentId': uploadIntentId,
@@ -649,7 +651,7 @@ class FirebaseSecurityDepositRepository implements SecurityDepositRepository {
       if (transactionRef != null) 'transactionRef': transactionRef.trim(),
     };
     final response = await _functions
-        .httpsCallable('reviewSecurityDepositPayment')
+        .backendCallable('reviewSecurityDepositPayment')
         .call<Object?>(payload);
     return SecurityDepositReviewResult.fromCallableResponse(
       response.data,
@@ -664,7 +666,7 @@ class FirebaseSecurityDepositRepository implements SecurityDepositRepository {
     required String reviewActionId,
   }) async {
     final response = await _functions
-        .httpsCallable('undoSecurityDepositPaymentReview')
+        .backendCallable('undoSecurityDepositPaymentReview')
         .call<Object?>({
           'attemptId': attemptId,
           'reviewActionId': reviewActionId,

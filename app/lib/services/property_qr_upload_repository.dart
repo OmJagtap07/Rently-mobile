@@ -1,3 +1,5 @@
+import 'backend.dart';
+
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
@@ -112,7 +114,7 @@ class FirebasePropertyQrUploadRepository implements PropertyQrUploadRepository {
         permissionData = await prepare(payload);
       } else {
         final response = await (_functions ?? FirebaseFunctions.instance)
-            .httpsCallable('preparePropertyQrImageUpload')
+            .backendCallable('preparePropertyQrImageUpload')
             .call<Map<String, dynamic>>(payload);
         permissionData = response.data;
       }

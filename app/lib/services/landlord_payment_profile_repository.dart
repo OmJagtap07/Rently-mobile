@@ -1,3 +1,5 @@
+import 'backend.dart';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -93,7 +95,7 @@ class FirebaseLandlordPaymentProfileRepository
   @override
   Future<String> fetchLandlordContactForTenant(String propertyId) async {
     final result = await _functions
-        .httpsCallable('getLandlordContactForTenant')
+        .backendCallable('getLandlordContactForTenant')
         .call<Map<String, dynamic>>({'propertyId': propertyId});
     final phone = result.data['phone'];
     if (phone is! String || phone.trim().isEmpty) {

@@ -1,65 +1,26 @@
 {
   "project_info": {
-    "project_number": "845391905122",
-    "project_id": "tripcircule",
-    "storage_bucket": "tripcircule.firebasestorage.app"
+    "project_number": "719467352463",
+    "project_id": "rently07",
+    "storage_bucket": "rently07.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:845391905122:android:602bfa6b07241ce9aeac3b",
-        "android_client_info": {
-          "package_name": "com.example.app"
-        }
-      },
-      "oauth_client": [
-        {
-          "client_id": "845391905122-rm0hatidpl6bjtnscek38edcodip1o1m.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
-      "api_key": [
-        {
-          "current_key": "AIzaSyAP6a7ZubcGhYKvpJVSGbYZMMFfpXS3lbI"
-        }
-      ],
-      "services": {
-        "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "845391905122-rm0hatidpl6bjtnscek38edcodip1o1m.apps.googleusercontent.com",
-              "client_type": 3
-            }
-          ]
-        }
-      }
-    },
-    {
-      "client_info": {
-        "mobilesdk_app_id": "1:845391905122:android:2a9a64b10c81b01daeac3b",
+        "mobilesdk_app_id": "1:719467352463:android:027032b38663c96992fbfa",
         "android_client_info": {
           "package_name": "com.omjagtap.rently"
         }
       },
-      "oauth_client": [
-        {
-          "client_id": "845391905122-rm0hatidpl6bjtnscek38edcodip1o1m.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
+      "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyAP6a7ZubcGhYKvpJVSGbYZMMFfpXS3lbI"
+          "current_key": "AIzaSyAu2uFwxmqsA5A4hxL2gLUeJMY4Gs-LwZ0"
         }
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "845391905122-rm0hatidpl6bjtnscek38edcodip1o1m.apps.googleusercontent.com",
-              "client_type": 3
-            }
-          ]
+          "other_platform_oauth_client": []
         }
       }
     }

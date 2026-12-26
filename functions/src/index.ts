@@ -125,6 +125,9 @@ function paymentProofUploadUrl(
       `${protocol}://${host}`,
     ).toString();
   }
+  if (process.env.PUBLIC_BASE_URL) {
+    return `${process.env.PUBLIC_BASE_URL}/uploadPaymentProof`;
+  }
   return `https://${functionsRegion}-${projectId}.cloudfunctions.net/uploadPaymentProof`;
 }
 
@@ -152,6 +155,9 @@ function propertyQrImageUploadUrl(request: CallableRequest): string {
       `/${projectId}/${functionsRegion}/uploadPropertyQrImage`,
       `${protocol}://${host}`,
     ).toString();
+  }
+  if (process.env.PUBLIC_BASE_URL) {
+    return `${process.env.PUBLIC_BASE_URL}/uploadPropertyQrImage`;
   }
   return `https://${functionsRegion}-${projectId}.cloudfunctions.net/uploadPropertyQrImage`;
 }
