@@ -1,3 +1,5 @@
+import 'backend.dart';
+
 import 'package:cloud_functions/cloud_functions.dart';
 
 class BillingCycleSettings {
@@ -75,7 +77,7 @@ class FirebaseBillingCycleSettingsRepository
     Map<String, Object?> data,
   ) async {
     final response = await FirebaseFunctions.instance
-        .httpsCallable(name)
+        .backendCallable(name)
         .call(data);
     return response.data;
   }

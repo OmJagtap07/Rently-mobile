@@ -1,3 +1,5 @@
+import 'backend.dart';
+
 import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -590,7 +592,7 @@ class FirebaseLandlordExpenseRepository implements LandlordExpenseRepository {
   ) async {
     if (_callable != null) return _callable(name, data);
     final result = await (_functions ?? FirebaseFunctions.instance)
-        .httpsCallable(name)
+        .backendCallable(name)
         .call(data);
     if (result.data is! Map) {
       throw const FormatException('Expense callable returned invalid data.');

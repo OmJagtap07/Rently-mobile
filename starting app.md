@@ -9,7 +9,7 @@ Open a PowerShell terminal and leave it running:
 
 ```powershell
 Set-Location "D:\My Android Project\Rently"
-npx -y firebase-tools@latest emulators:start --only auth,firestore,functions --project tripcircule
+npx -y firebase-tools@latest emulators:start --only auth,firestore,functions --project rently07
 ```
 
 Wait until Auth, Firestore, and Functions report that they are ready. The

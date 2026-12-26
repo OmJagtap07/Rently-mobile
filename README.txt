@@ -11,7 +11,7 @@ Install
 What it does
 ------------
 - Starts Firebase Auth, Firestore and Functions emulators if they are not already running.
-- Uses Firebase project ID "tripcircule" for the local emulator suite.
+- Uses Firebase project ID "rently07" for the local emulator suite.
 - Starts AVD "Medium_Phone_API_37.0" with -no-snapshot-load if no Android emulator is connected.
 - Waits for ADB and Android boot completion.
 - Runs the Flutter app with:

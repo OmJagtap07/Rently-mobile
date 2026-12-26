@@ -1,3 +1,5 @@
+import '../services/backend.dart';
+
 import 'dart:async';
 
 import 'package:cloud_functions/cloud_functions.dart';
@@ -193,7 +195,7 @@ class NotificationService {
   }
 
   Future<void> _registerToken(String uid, String token) async {
-    final callable = _functions.httpsCallable('registerDeviceToken');
+    final callable = _functions.backendCallable('registerDeviceToken');
     await callable.call({
       'expectedUid': uid,
       'token': token,
@@ -202,7 +204,7 @@ class NotificationService {
   }
 
   Future<void> _unregisterToken(String uid, String token) async {
-    final callable = _functions.httpsCallable('unregisterDeviceToken');
+    final callable = _functions.backendCallable('unregisterDeviceToken');
     await callable.call({'expectedUid': uid, 'token': token});
   }
 

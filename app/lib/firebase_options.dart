@@ -42,11 +42,11 @@ class DefaultFirebaseOptions {
   }
 
   static const FirebaseOptions android = FirebaseOptions(
-    apiKey: 'AIzaSyAP6a7ZubcGhYKvpJVSGbYZMMFfpXS3lbI',
-    appId: '1:845391905122:android:2a9a64b10c81b01daeac3b',
-    messagingSenderId: '845391905122',
-    projectId: 'tripcircule',
-    storageBucket: 'tripcircule.firebasestorage.app',
+    apiKey: 'AIzaSyAu2uFwxmqsA5A4hxL2gLUeJMY4Gs-LwZ0',
+    appId: '1:719467352463:android:027032b38663c96992fbfa',
+    messagingSenderId: '719467352463',
+    projectId: 'rently07',
+    storageBucket: 'rently07.firebasestorage.app',
   );
   static const FirebaseOptions web = FirebaseOptions(
     apiKey: 'AIzaSyAdy3QIJdBgOWDnld-S5KeUSqFa2azurTs',
