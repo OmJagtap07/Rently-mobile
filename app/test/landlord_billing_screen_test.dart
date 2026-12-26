@@ -3,12 +3,38 @@ import 'dart:typed_data';
 import 'package:app/dashboards/landlord/landlord_billing_screen.dart';
 import 'package:app/services/billing_cycle_settings_repository.dart';
 import 'package:app/services/landlord_billing_ledger_repository.dart';
+import 'package:app/services/landlord_payment_review_repository.dart';
 import 'package:app/services/monthly_billing_repository.dart';
+import 'package:app/services/security_deposit_repository.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('opens payment review inside the Billing Reviews tab', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LandlordBillingScreen(
+            monthlyBillingRepository: _MonthlyBillingRepository(),
+            ledgerRepository: _LedgerRepository(),
+            settingsRepository: _BillingSettingsRepository(),
+            paymentReviewRepository: _EmptyPaymentReviewRepository(),
+            securityDepositRepository: _EmptySecurityDepositRepository(),
+            initialTabIndex: 3,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Reviews'), findsOneWidget);
+    expect(find.text('All caught up'), findsOneWidget);
+    expect(find.text('Payment review is not configured.'), findsNothing);
+  });
+
   testWidgets('saves the PDF export instead of opening a share sheet', (
     tester,
   ) async {
@@ -220,6 +246,30 @@ class _MonthlyBillingRepository implements MonthlyBillingRepository {
   @override
   int calculateSubtotal(List<BillingLineItem> lineItems) =>
       lineItems.fold(0, (total, item) => total + item.amount);
+}
+
+class _EmptyPaymentReviewRepository implements LandlordPaymentReviewRepository {
+  @override
+  Stream<List<LandlordPaymentReview>> watchPendingPayments() =>
+      Stream.value(const []);
+
+  @override
+  Future<DateTime?> fetchLastReviewedAt() async => null;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _EmptySecurityDepositRepository implements SecurityDepositRepository {
+  @override
+  Stream<List<SecurityDepositAttempt>> watchPendingLandlordAttempts() =>
+      Stream.value(const []);
+
+  @override
+  Future<DateTime?> fetchLastReviewedAt() async => null;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 BillingLedgerSnapshot _snapshotWithTwoTenants() {

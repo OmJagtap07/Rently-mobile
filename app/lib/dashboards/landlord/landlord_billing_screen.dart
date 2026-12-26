@@ -8,9 +8,11 @@ import 'package:pdf/widgets.dart' as pw;
 import '../../design_system/rently_currency.dart';
 import '../../services/billing_cycle_settings_repository.dart';
 import '../../services/landlord_billing_ledger_repository.dart';
+import '../../services/landlord_payment_review_repository.dart';
 import '../../services/monthly_billing_repository.dart';
 import '../../services/security_deposit_repository.dart';
 import 'landlord_billing_cycle_settings_sheet.dart';
+import 'landlord_payment_review_screen.dart';
 import 'monthly_billing_screen.dart';
 
 const _allLedgerFilter = '__all__';
@@ -54,8 +56,12 @@ class LandlordBillingScreen extends StatefulWidget {
     this.saveCsvAs,
     this.savePdfAs,
     this.initialDate,
+    this.paymentReviewRepository,
+    this.securityDepositRepository,
+    this.initialTabIndex = 0,
+    this.onTabChanged,
     super.key,
-  });
+  }) : assert(initialTabIndex >= 0 && initialTabIndex < 4);
 
   final MonthlyBillingRepository monthlyBillingRepository;
   final LandlordBillingLedgerRepository? ledgerRepository;
@@ -63,6 +69,10 @@ class LandlordBillingScreen extends StatefulWidget {
   final LedgerExportSaveAs? saveCsvAs;
   final LedgerExportSaveAs? savePdfAs;
   final DateTime? initialDate;
+  final LandlordPaymentReviewRepository? paymentReviewRepository;
+  final SecurityDepositRepository? securityDepositRepository;
+  final int initialTabIndex;
+  final ValueChanged<int>? onTabChanged;
 
   @override
   State<LandlordBillingScreen> createState() => _LandlordBillingScreenState();
@@ -96,14 +106,34 @@ class _LandlordBillingScreenState extends State<LandlordBillingScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
+    _tabController = TabController(
+      length: 4,
+      initialIndex: widget.initialTabIndex,
+      vsync: this,
+    )..addListener(_notifyTabChanged);
     final initialDate = widget.initialDate ?? DateTime.now();
     _selectedMonth = DateTime(initialDate.year, initialDate.month);
     _reload();
   }
 
   @override
+  void didUpdateWidget(covariant LandlordBillingScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialTabIndex != widget.initialTabIndex &&
+        _tabController.index != widget.initialTabIndex) {
+      _tabController.animateTo(widget.initialTabIndex);
+    }
+  }
+
+  void _notifyTabChanged() {
+    if (!_tabController.indexIsChanging) {
+      widget.onTabChanged?.call(_tabController.index);
+    }
+  }
+
+  @override
   void dispose() {
+    _tabController.removeListener(_notifyTabChanged);
     _tabController.dispose();
     super.dispose();
   }
@@ -1179,6 +1209,7 @@ class _LandlordBillingScreenState extends State<LandlordBillingScreen>
             Tab(text: 'Ledger'),
             Tab(text: 'Bills'),
             Tab(text: 'Deposits'),
+            Tab(text: 'Reviews'),
           ],
         ),
         Expanded(
@@ -1201,6 +1232,14 @@ class _LandlordBillingScreenState extends State<LandlordBillingScreen>
                   return _buildDeposits(snapshot.data!);
                 },
               ),
+              if (widget.paymentReviewRepository != null &&
+                  widget.securityDepositRepository != null)
+                LandlordPaymentReviewScreen(
+                  repository: widget.paymentReviewRepository!,
+                  securityDepositRepository: widget.securityDepositRepository!,
+                )
+              else
+                const Center(child: Text('Payment review is not configured.')),
             ],
           ),
         ),

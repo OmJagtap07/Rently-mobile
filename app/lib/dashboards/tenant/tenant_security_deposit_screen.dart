@@ -49,6 +49,7 @@ class TenantSecurityDepositScreen extends StatefulWidget {
     this.installedPaymentApps,
     this.launchPaymentApp,
     this.copyUpiId,
+    this.onReturnHome,
     super.key,
   });
 
@@ -62,6 +63,7 @@ class TenantSecurityDepositScreen extends StatefulWidget {
   final InstalledPaymentAppsLoader? installedPaymentApps;
   final PaymentAppOpener? launchPaymentApp;
   final PaymentIdCopier? copyUpiId;
+  final VoidCallback? onReturnHome;
 
   @override
   State<TenantSecurityDepositScreen> createState() =>
@@ -110,6 +112,7 @@ class _TenantSecurityDepositScreenState
           launchPaymentApp:
               widget.launchPaymentApp ?? PaymentAppLauncher.openApp,
           copyUpiId: widget.copyUpiId ?? PaymentAppLauncher.copyUpiId,
+          onReturnHome: widget.onReturnHome,
         );
       },
     );
@@ -143,6 +146,7 @@ class _TenantSecurityDepositContent extends StatefulWidget {
     required this.installedPaymentApps,
     required this.launchPaymentApp,
     required this.copyUpiId,
+    this.onReturnHome,
     super.key,
   });
 
@@ -156,6 +160,7 @@ class _TenantSecurityDepositContent extends StatefulWidget {
   final InstalledPaymentAppsLoader installedPaymentApps;
   final PaymentAppOpener launchPaymentApp;
   final PaymentIdCopier copyUpiId;
+  final VoidCallback? onReturnHome;
 
   @override
   State<_TenantSecurityDepositContent> createState() =>
@@ -178,6 +183,7 @@ class _TenantSecurityDepositContentState
   bool _isExtractingUtr = false;
   bool _initialProofUploadRequested = false;
   double _progress = 0;
+  bool _proofSubmitted = false;
   String? _utrOcrMessage;
   int? _screenshotAmountPaise;
   late DateTime _paymentDate;
@@ -381,6 +387,7 @@ class _TenantSecurityDepositContentState
       if (!mounted) return;
       setState(() {
         _isSubmitting = false;
+        _proofSubmitted = true;
         _amountController.clear();
         _utrController.clear();
         _noteController.clear();
@@ -1026,6 +1033,86 @@ class _TenantSecurityDepositContentState
     );
   }
 
+  void _returnHome() {
+    final callback = widget.onReturnHome;
+    if (callback != null) {
+      callback();
+    } else if (Navigator.of(context).canPop()) {
+      Navigator.of(context).popUntil((route) => route.isFirst);
+    }
+  }
+
+  Widget _buildReturnHomeButton() => FilledButton.icon(
+    key: const Key('deposit-return-home'),
+    onPressed: _returnHome,
+    icon: const Icon(Icons.home_outlined),
+    label: const Text('Back to home'),
+  );
+
+  Widget _buildCompletionCard(SecurityDepositSummary deposit) {
+    final notRequired = deposit.status == 'not_required';
+    return Card(
+      key: const Key('deposit-payment-complete'),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Icon(
+              notRequired ? Icons.info_outline : Icons.check_circle_outline,
+              size: 42,
+              color: Theme.of(context).colorScheme.primary,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              notRequired
+                  ? 'No deposit payment required'
+                  : 'Security deposit fully received',
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              notRequired
+                  ? 'There is no security-deposit balance for this lease.'
+                  : 'Your landlord has confirmed the full security deposit.',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 18),
+            _buildReturnHomeButton(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildProofSubmittedCard() => Card(
+    key: const Key('deposit-proof-submitted'),
+    child: Padding(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Icon(Icons.hourglass_top, size: 42),
+          const SizedBox(height: 12),
+          Text(
+            'Deposit proof submitted',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Your landlord needs to verify this installment before it is '
+            'added to the confirmed deposit balance.',
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 18),
+          _buildReturnHomeButton(),
+        ],
+      ),
+    ),
+  );
+
   Future<void> _copyPaymentValue(String value, String label) async {
     try {
       await Clipboard.setData(ClipboardData(text: value));
@@ -1451,15 +1538,26 @@ class _TenantSecurityDepositContentState
                     padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
                     children: [
                       _buildSummary(deposit),
-                      const SizedBox(height: 18),
-                      _buildUpiDetails(deposit.propertyId, deposit),
-                      const SizedBox(height: 20),
-                      _buildSubmissionForm(deposit),
-                      const SizedBox(height: 20),
-                      _buildAttempts(),
+                      if (deposit.outstandingPaise <= 0) ...[
+                        const SizedBox(height: 18),
+                        _buildCompletionCard(deposit),
+                      ] else if (_proofSubmitted) ...[
+                        const SizedBox(height: 18),
+                        _buildProofSubmittedCard(),
+                      ] else ...[
+                        const SizedBox(height: 18),
+                        _buildUpiDetails(deposit.propertyId, deposit),
+                        const SizedBox(height: 20),
+                        _buildSubmissionForm(deposit),
+                        const SizedBox(height: 20),
+                        _buildAttempts(),
+                      ],
                     ],
                   ),
-            bottomNavigationBar: deposit == null
+            bottomNavigationBar:
+                deposit == null ||
+                    deposit.outstandingPaise <= 0 ||
+                    _proofSubmitted
                 ? null
                 : _buildPayDock(deposit),
           );

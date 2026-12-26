@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:app/auth/auth_service.dart';
 import 'package:app/auth/email_verification_screen.dart';
 import 'package:app/auth/login_screen.dart';
+import 'package:app/auth/register_screen.dart';
 
 class _FakeAuthenticationService implements AuthenticationService {
   int resendCalls = 0;
@@ -53,6 +54,16 @@ void main() {
         ),
       ),
     );
+
+    expect(
+      find.text(
+        'Verify your email before continuing to profile setup. Check your '
+        'inbox and spam folder for a message from Firebase. If it has not '
+        'arrived, tap Resend verification email below.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('We sent a verification link'), findsNothing);
 
     await tester.tap(find.byKey(const Key('resend-verification-email')));
     await tester.pump();
@@ -130,6 +141,7 @@ void main() {
         home: LoginScreen(onToggle: () {}, authService: service),
       ),
     );
+    await tester.ensureVisible(find.text('Continue with Google'));
     await tester.tap(find.text('Continue with Google'));
     await tester.pump();
 
@@ -143,4 +155,24 @@ void main() {
       isNotNull,
     );
   });
+
+  testWidgets(
+    'registration screen exposes the email account and Google paths',
+    (tester) async {
+      final service = _FakeAuthenticationService();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: RegisterScreen(onToggle: () {}, authService: service),
+        ),
+      );
+
+      expect(find.text('Create your account'), findsOneWidget);
+      expect(find.text('Email Address'), findsOneWidget);
+      expect(find.text('Confirm Password'), findsOneWidget);
+      expect(find.text('Create Account'), findsOneWidget);
+      expect(find.text('Sign up with Google'), findsOneWidget);
+      expect(find.text('Already have an account?'), findsOneWidget);
+    },
+  );
 }

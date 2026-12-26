@@ -1,6 +1,7 @@
 {
   "project_info": {
     "project_number": "719467352463",
+    "firebase_url": "https://rently07-default-rtdb.asia-southeast1.firebasedatabase.app",
     "project_id": "rently07",
     "storage_bucket": "rently07.firebasestorage.app"
   },
@@ -12,7 +13,20 @@
           "package_name": "com.omjagtap.rently"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "719467352463-a283kaq753jo02gup4v9qekld732cp0g.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.omjagtap.rently",
+            "certificate_hash": "5f513b0679380c8e5cae0ba6bd14664b95ce3b87"
+          }
+        },
+        {
+          "client_id": "719467352463-ohpl9j0cq3hd2rvodr2r5ji3t5fh8te3.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyAu2uFwxmqsA5A4hxL2gLUeJMY4Gs-LwZ0"
@@ -20,7 +34,12 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "719467352463-ohpl9j0cq3hd2rvodr2r5ji3t5fh8te3.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
         }
       }
     }
