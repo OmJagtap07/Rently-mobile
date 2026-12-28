@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:app/dashboards/tenant/tenant_rent_payment_screen.dart';
 import 'package:app/design_system/rently_theme.dart';
 import 'package:app/services/monthly_billing_repository.dart';
@@ -100,6 +102,71 @@ void main() {
     expect(find.byKey(const Key('pick-rent-payment-proof')), findsOneWidget);
     expect(find.byKey(const Key('submit-rent-payment-proof')), findsOneWidget);
   });
+
+  testWidgets('shows a home action after rent proof submission', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    var returnedHome = false;
+    final service = _SuccessfulPaymentSubmissionService();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: TenantRentProofUploadScreen(
+          bill: const TenantRentBill(
+            id: 'rent-charge-2026-12',
+            billingMonth: '2026-12',
+            lineItems: [
+              BillingLineItem(type: 'rent', label: 'Rent', amount: 1200000),
+            ],
+            subtotal: 1200000,
+            lateFineTotal: 0,
+            adjustmentTotal: 0,
+            total: 1200000,
+            dueDate: '2026-12-10',
+            status: 'due',
+            propertyId: 'property-current',
+          ),
+          paymentDetails: const PropertyPaymentDetails(
+            upiId: 'landlord@upi',
+            upiQrImageUrl: 'https://example.com/qr.png',
+            upiDisplayName: 'Property Owner',
+          ),
+          service: service,
+          pickProof: () async => PickedRentPaymentProof(
+            name: 'payment.jpg',
+            bytes: Uint8List.fromList([0xff, 0xd8, 0xff]),
+          ),
+          extractPaymentProof: (_) async => const PaymentProofOcrResult(),
+          onReturnHome: () => returnedHome = true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final picker = find.byKey(const Key('pick-rent-payment-proof'));
+    await tester.ensureVisible(picker);
+    await tester.pumpAndSettle();
+    await tester.tap(picker);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('rent-utr-reference')),
+      '123456789012',
+    );
+    await tester.tap(find.byKey(const Key('submit-rent-payment-proof')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('rent-proof-submitted')), findsOneWidget);
+    expect(find.byKey(const Key('rent-proof-submission-form')), findsNothing);
+    final homeButton = find.byKey(const Key('rent-return-home'));
+    expect(homeButton, findsOneWidget);
+    await tester.tap(homeButton);
+
+    expect(returnedHome, isTrue);
+  });
 }
 
 class _UnusedPaymentSubmissionService
@@ -124,4 +191,73 @@ class _UnusedPaymentSubmissionService
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _SuccessfulPaymentSubmissionService
+    extends _UnusedPaymentSubmissionService {
+  @override
+  Future<PreparedPaymentProofUpload> prepareProofUpload({
+    required String rentChargeId,
+    required String idempotencyKey,
+    required String format,
+    required int bytes,
+  }) async => PreparedPaymentProofUpload(
+    uploadIntentId: 'upload-intent',
+    uploadUrl: Uri.parse('https://uploads.example.com'),
+    uploadToken: 'upload-token',
+  );
+
+  @override
+  Future<void> uploadProof({
+    required PreparedPaymentProofUpload permission,
+    required List<int> bytes,
+    required String format,
+    required PaymentProofProgress onProgress,
+  }) async {
+    onProgress(bytes.length, bytes.length);
+  }
+
+  @override
+  Future<TenantPaymentSubmissionAttempt> saveSubmissionAttempt({
+    required String expectedTenantId,
+    required String rentChargeId,
+    required String uploadIntentId,
+    required String transactionRef,
+    required String paymentDate,
+    required String note,
+    required int? screenshotAmountPaise,
+    required String idempotencyKey,
+    required PaymentSubmissionAttemptState state,
+  }) async => TenantPaymentSubmissionAttempt(
+    tenantId: expectedTenantId,
+    rentChargeId: rentChargeId,
+    uploadIntentId: uploadIntentId,
+    transactionRef: transactionRef,
+    paymentDate: paymentDate,
+    note: note,
+    screenshotAmountPaise: screenshotAmountPaise,
+    idempotencyKey: idempotencyKey,
+    state: state,
+  );
+
+  @override
+  Future<void> clearSubmissionAttempt({
+    required String expectedTenantId,
+    required String rentChargeId,
+  }) async {}
+
+  @override
+  Future<SubmittedUpiPayment> submitPayment({
+    required String expectedTenantId,
+    required String rentChargeId,
+    required String uploadIntentId,
+    required String transactionRef,
+    required String paymentDate,
+    required String note,
+    required int? screenshotAmountPaise,
+    required String idempotencyKey,
+  }) async => const SubmittedUpiPayment(
+    paymentId: 'payment-1',
+    status: 'pending_verification',
+  );
 }

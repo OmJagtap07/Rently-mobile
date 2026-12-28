@@ -1212,20 +1212,21 @@ Sign-out is not blocked indefinitely: the cleanup call has a short timeout and
 the durable local retry state is retained on failure. A token pending removal
 for one UID is not registered to another UID.
 
-Creation of a delivery outbox record fans out per-device tasks. A Firestore
-create trigger sends each push using Firebase Admin Messaging. A transaction
-claims each device task for five minutes. Confirmed invalid tokens are removed
-atomically with the terminal delivery state, from only the recipient's
-user-scoped token path.
+Creation of a delivery outbox record fans out per-device tasks. On Render, the
+Firestore listener expands new pending records and runs delivery recovery,
+which sends pushes using Firebase Admin Messaging. A transaction claims each
+device task for five minutes. Confirmed invalid tokens are removed atomically
+with the terminal delivery state, from only the recipient's user-scoped token
+path.
 
 Transient FCM failures are persisted as `pending` with exponential delays
 starting at one minute, doubling per attempt and capped at six hours. At most
 five send attempts are made. Known permanent FCM errors and exhausted retries
 are recorded as terminal `failed` tasks with error details; confirmed invalid
-tokens use terminal `invalid`. A UTC worker runs every five minutes, retrying
-due tasks and reclaiming expired `sending` leases using the same transactional
-claim. The `devices` collection-group indexes for `(status, nextAttemptAt)` and
-`(status, leaseExpiresAt)` must be deployed with the functions.
+tokens use terminal `invalid`. The five-minute recovery cron retries due tasks
+and reclaims expired `sending` leases using the same transactional claim. The
+`devices` collection-group indexes for `(status, nextAttemptAt)` and
+`(status, leaseExpiresAt)` must be deployed with Firestore indexes.
 
 Delivery is at-least-once, not exactly-once. If FCM accepts a push but its
 acknowledgment is lost, or the worker crashes before persisting `sent`, a later
@@ -1347,3 +1348,46 @@ metadata.
 - Rules tests: direct client payment create/update/delete denied for all roles;
   direct access to upload intents, UTR claims, and cleanup tasks denied; only
   existing tenant/owning-landlord payment reads allowed.
+
+## 17. Render backend deployment
+
+The functions in `functions/src/index.ts` are hosted by the Express entry point
+`functions/src/server.ts` on Render; do not deploy them with
+`firebase deploy --only functions`. Firebase Auth, Firestore, and Cloud
+Messaging remain Firebase services. Callable requests use the Firebase
+callable protocol and are verified by the Firebase Functions SDK wrapper.
+
+Configure the Render web service with root directory `functions`, build
+command `npm ci --include=dev && npm run build`, and start command
+`node lib/server.js`. Set these environment variables:
+
+- `FIREBASE_CONFIG` to `{"projectId":"rently07"}`.
+- `GOOGLE_APPLICATION_CREDENTIALS` to the mounted path of a Render secret
+  file containing a service-account key for the same Firebase project. Never
+  commit the key.
+- `PUBLIC_BASE_URL` to the HTTPS Render service URL without a trailing slash.
+- `CRON_SECRET` to a long random value.
+- `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`,
+  `CLOUDINARY_API_SECRET`, and `PAYMENT_UPLOAD_TOKEN_SECRET`.
+
+Run Flutter with
+`--dart-define=BACKEND_URL=https://<render-service>.onrender.com` to route
+callables to Render. Without this define, the app keeps using Firebase
+callables.
+
+Configure an external cron service to send `POST /cron/<name>` with
+`x-cron-secret: <CRON_SECRET>`:
+
+| Route | Schedule |
+|---|---|
+| `recoverNotificationDeliveries` | Every 5 minutes |
+| `recoverPaymentProofCleanup` | Every 15 minutes |
+| `runLandlordBillingCycle` | Daily at 09:00 Asia/Kolkata |
+| `send25thLandlordReminder` | 25th of each month at 09:00 UTC |
+| `send1stTenantNotifications` | 1st of each month at 09:00 UTC |
+
+Deploy Firestore rules and indexes explicitly to the new project with
+`firebase deploy --only firestore --project rently07`; the repository's
+`.firebaserc` default still points to the previous project. Verify the target
+project before deploying. Real Firestore behavior requires a service account
+and is not covered by local HTTP smoke tests.

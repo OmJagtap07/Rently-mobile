@@ -3,18 +3,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  testWidgets('role dropdown fits a narrow screen and allows role selection', (
+  testWidgets('role cards fit narrow screens and allow role selection', (
     tester,
   ) async {
-    String role = 'tenant';
+    String role = 'landlord';
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: Center(
             child: SizedBox(
-              width: 142,
+              width: 320,
               child: StatefulBuilder(
-                builder: (context, setState) => OnboardingRoleDropdown(
+                builder: (context, setState) => OnboardingRoleSelector(
                   role: role,
                   onChanged: (value) => setState(() => role = value),
                 ),
@@ -26,14 +26,12 @@ void main() {
     );
 
     expect(tester.takeException(), isNull);
-    await tester.tap(find.byType(DropdownButtonFormField<String>));
-    await tester.pumpAndSettle();
-    expect(find.text('Landlord (Managing properties)'), findsOneWidget);
-    await tester.tap(find.text('Landlord (Managing properties)'));
+    await tester.tap(find.byKey(const Key('onboarding-role-tenant')));
     await tester.pumpAndSettle();
 
-    expect(role, 'landlord');
+    expect(role, 'tenant');
     expect(find.text('Landlord'), findsOneWidget);
+    expect(find.text('Tenant'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

@@ -1,3 +1,5 @@
+import 'backend.dart';
+
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
@@ -95,7 +97,7 @@ class FirebaseLandlordFinancialReportRepository
       () => firebaseAuth.currentUser?.uid,
       (input) async {
         final result = await firebaseFunctions
-            .httpsCallable('getPropertyFinancialReport')
+            .backendCallable('getPropertyFinancialReport')
             .call(input);
         return result.data;
       },

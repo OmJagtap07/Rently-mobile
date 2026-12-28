@@ -1,3 +1,5 @@
+import 'backend.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
@@ -260,7 +262,7 @@ class FirebaseTenantPaymentSubmissionService
       data = _submitCallable != null
           ? await _submitCallable(payload)
           : (await (_functions ?? FirebaseFunctions.instance)
-                    .httpsCallable('createUpiPayment')
+                    .backendCallable('createUpiPayment')
                     .call<Map<String, dynamic>>(payload))
                 .data;
     } on FirebaseFunctionsException catch (error) {
@@ -343,7 +345,7 @@ class FirebaseTenantPaymentSubmissionService
       data = _prepareCallable != null
           ? await _prepareCallable(payload)
           : (await (_functions ?? FirebaseFunctions.instance)
-                    .httpsCallable('preparePaymentProofUpload')
+                    .backendCallable('preparePaymentProofUpload')
                     .call<Map<String, dynamic>>(payload))
                 .data;
     } on FirebaseFunctionsException {

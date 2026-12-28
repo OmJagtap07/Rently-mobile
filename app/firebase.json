@@ -3,8 +3,8 @@
         "platforms": {
             "android": {
                 "default": {
-                    "projectId": "tripcircule",
-                    "appId": "1:845391905122:android:2a9a64b10c81b01daeac3b",
+                    "projectId": "rently07",
+                    "appId": "1:719467352463:android:027032b38663c96992fbfa",
                     "fileOutput": "android/app/google-services.json"
                 }
             },
@@ -12,7 +12,7 @@
                 "lib/firebase_options.dart": {
                     "projectId": "tripcircule",
                     "configurations": {
-                        "android": "1:845391905122:android:2a9a64b10c81b01daeac3b",
+                        "android": "1:719467352463:android:027032b38663c96992fbfa",
                         "web": "1:845391905122:web:8515c656df5a7044aeac3b"
                     }
                 }

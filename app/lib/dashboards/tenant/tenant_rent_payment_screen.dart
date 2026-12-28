@@ -40,6 +40,7 @@ class TenantRentPaymentScreen extends StatefulWidget {
     this.copyUpiId,
     this.pickProof,
     this.extractPaymentProof,
+    this.onReturnHome,
     this.openProofUploadOnStart = false,
     super.key,
   });
@@ -51,6 +52,7 @@ class TenantRentPaymentScreen extends StatefulWidget {
   final PaymentIdCopier? copyUpiId;
   final RentPaymentProofPicker? pickProof;
   final RentPaymentProofOcr? extractPaymentProof;
+  final VoidCallback? onReturnHome;
   final bool openProofUploadOnStart;
 
   @override
@@ -273,6 +275,7 @@ class _TenantRentPaymentScreenState extends State<TenantRentPaymentScreen>
           extractPaymentProof:
               widget.extractPaymentProof ??
               SecurityDepositUtrOcr().recognizePaymentProof,
+          onReturnHome: widget.onReturnHome,
         ),
       ),
     );
@@ -486,6 +489,7 @@ class TenantRentProofUploadScreen extends StatefulWidget {
     required this.service,
     required this.pickProof,
     required this.extractPaymentProof,
+    this.onReturnHome,
     super.key,
   });
 
@@ -494,6 +498,7 @@ class TenantRentProofUploadScreen extends StatefulWidget {
   final TenantPaymentSubmissionService service;
   final RentPaymentProofPicker pickProof;
   final RentPaymentProofOcr extractPaymentProof;
+  final VoidCallback? onReturnHome;
 
   @override
   State<TenantRentProofUploadScreen> createState() =>
@@ -514,6 +519,7 @@ class _TenantRentProofUploadScreenState
   bool _isExtracting = false;
   bool _isSubmitting = false;
   bool _proofUploaded = false;
+  bool _proofSubmitted = false;
   double _progress = 0;
   int _ocrRequest = 0;
 
@@ -665,7 +671,7 @@ class _TenantRentProofUploadScreenState
         idempotencyKey: _idempotencyKey!,
         state: PaymentSubmissionAttemptState.submitting,
       );
-      final result = await widget.service.submitPayment(
+      await widget.service.submitPayment(
         expectedTenantId: tenantId,
         rentChargeId: widget.bill.id,
         uploadIntentId: _permission!.uploadIntentId,
@@ -683,7 +689,10 @@ class _TenantRentProofUploadScreenState
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Payment pending confirmation')),
       );
-      Navigator.of(context).pop(result);
+      setState(() {
+        _isSubmitting = false;
+        _proofSubmitted = true;
+      });
     } on PaymentUploadException catch (error) {
       if (!mounted) return;
       setState(() {
@@ -728,8 +737,60 @@ class _TenantRentProofUploadScreenState
     );
   }
 
+  void _returnHome() {
+    final callback = widget.onReturnHome;
+    if (callback != null) {
+      callback();
+    } else if (Navigator.of(context).canPop()) {
+      Navigator.of(context).popUntil((route) => route.isFirst);
+    }
+  }
+
+  Widget _buildSubmittedCard() => Card(
+    key: const Key('rent-proof-submitted'),
+    child: Padding(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Icon(Icons.hourglass_top, size: 42),
+          const SizedBox(height: 12),
+          Text(
+            'Rent proof submitted',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Your payment is pending landlord confirmation. It will be marked '
+            'as paid after your landlord verifies it.',
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 18),
+          FilledButton.icon(
+            key: const Key('rent-return-home'),
+            onPressed: _returnHome,
+            icon: const Icon(Icons.home_outlined),
+            label: const Text('Back to home'),
+          ),
+        ],
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
+    if (_proofSubmitted) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Payment proof')),
+        body: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: _buildSubmittedCard(),
+          ),
+        ),
+      );
+    }
     final amount = formatIndianRupeesFromPaise(widget.bill.total);
     final colors = Theme.of(context).colorScheme;
     return Scaffold(

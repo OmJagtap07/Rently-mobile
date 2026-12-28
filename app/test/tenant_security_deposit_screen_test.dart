@@ -159,6 +159,50 @@ void main() {
     expect(amountField.controller?.text, '12345.67');
   });
 
+  testWidgets('shows a home action after the full deposit is confirmed', (
+    tester,
+  ) async {
+    var returnedHome = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: TenantSecurityDepositScreen(
+          leaseId: 'lease-current',
+          repository: _DepositRepository(
+            deposit: const SecurityDepositSummary(
+              leaseId: 'lease-current',
+              tenantId: 'tenant-current',
+              landlordId: 'landlord-current',
+              propertyId: 'property-current',
+              unitId: 'unit-current',
+              amountRequiredPaise: 1600000,
+              amountVerifiedPaise: 1600000,
+              status: 'received',
+              pendingAttemptId: null,
+              tenantName: 'Asha',
+              propertyName: 'Current Property',
+              roomNumber: 'Flat 12',
+            ),
+          ),
+          loadPropertyDetails: (_) async => throw StateError(
+            'Payment details should not load for a completed deposit.',
+          ),
+          onReturnHome: () => returnedHome = true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Security deposit fully received'), findsOneWidget);
+    expect(find.byKey(const Key('deposit-payment-amount')), findsNothing);
+    expect(find.byKey(const Key('deposit-payment-details')), findsNothing);
+    expect(find.text('Enter a valid amount'), findsNothing);
+    final homeButton = find.byKey(const Key('deposit-return-home'));
+    expect(homeButton, findsOneWidget);
+    await tester.tap(homeButton);
+
+    expect(returnedHome, isTrue);
+  });
+
   testWidgets(
     'opens proof selection when launched to re-upload deposit proof',
     (tester) async {
@@ -247,6 +291,10 @@ const _paymentApp = PaymentApp(
 );
 
 class _DepositRepository implements SecurityDepositRepository {
+  _DepositRepository({this.deposit});
+
+  final SecurityDepositSummary? deposit;
+
   @override
   String get authenticatedUid => 'tenant-current';
 
@@ -257,20 +305,21 @@ class _DepositRepository implements SecurityDepositRepository {
   @override
   Stream<SecurityDepositSummary?> watchDeposit(String leaseId) =>
       Stream<SecurityDepositSummary?>.value(
-        const SecurityDepositSummary(
-          leaseId: 'lease-current',
-          tenantId: 'tenant-current',
-          landlordId: 'landlord-current',
-          propertyId: 'property-current',
-          unitId: 'unit-current',
-          amountRequiredPaise: 1600000,
-          amountVerifiedPaise: 365433,
-          status: 'partially_received',
-          pendingAttemptId: null,
-          tenantName: 'Asha',
-          propertyName: 'Current Property',
-          roomNumber: 'Flat 12',
-        ),
+        deposit ??
+            const SecurityDepositSummary(
+              leaseId: 'lease-current',
+              tenantId: 'tenant-current',
+              landlordId: 'landlord-current',
+              propertyId: 'property-current',
+              unitId: 'unit-current',
+              amountRequiredPaise: 1600000,
+              amountVerifiedPaise: 365433,
+              status: 'partially_received',
+              pendingAttemptId: null,
+              tenantName: 'Asha',
+              propertyName: 'Current Property',
+              roomNumber: 'Flat 12',
+            ),
       ).asBroadcastStream();
 
   @override

@@ -193,6 +193,12 @@ class _TenantDashboardScreenState extends State<TenantDashboardScreen> {
   Future<String>? _landlordContactFuture;
   int _selectedDashboardNavIndex = 0;
 
+  void _returnToTenantHome() {
+    if (!mounted) return;
+    setState(() => _selectedDashboardNavIndex = 0);
+    Navigator.of(context).popUntil((route) => route.isFirst);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -878,8 +884,11 @@ class _TenantDashboardScreenState extends State<TenantDashboardScreen> {
   void _openRentPaymentProof(TenantRentBill bill) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) =>
-            TenantRentPaymentScreen(bill: bill, openProofUploadOnStart: true),
+        builder: (_) => TenantRentPaymentScreen(
+          bill: bill,
+          openProofUploadOnStart: true,
+          onReturnHome: _returnToTenantHome,
+        ),
       ),
     );
   }
@@ -904,6 +913,7 @@ class _TenantDashboardScreenState extends State<TenantDashboardScreen> {
           leaseId: activeLeaseId,
           initialAmountPaise: initialAmountPaise,
           openProofUploadOnStart: openProofUploadOnStart,
+          onReturnHome: _returnToTenantHome,
         ),
       ),
     );

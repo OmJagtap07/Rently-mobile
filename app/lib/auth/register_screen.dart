@@ -115,72 +115,57 @@ class _RegisterScreenState extends State<RegisterScreen> {
   @override
   Widget build(BuildContext context) {
     return AuthLayout(
+      footer: AuthActionFooter(
+        prompt: 'Already have an account?',
+        actionLabel: 'Sign in',
+        onPressed: widget.onToggle,
+      ),
       child: Form(
         key: _formKey,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              'Rently',
-              style: Theme.of(context).textTheme.headlineLarge?.copyWith(
-                fontWeight: FontWeight.bold,
-                color: Theme.of(context).colorScheme.primary,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 48),
+            AuthBrandHeader(onBack: widget.onToggle),
+            const SizedBox(height: 36),
             Text(
               'Create your account',
-              style: Theme.of(context).textTheme.headlineSmall
-                  ?.copyWith(fontWeight: FontWeight.bold),
-              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.headlineLarge,
             ),
             const SizedBox(height: 8),
             Text(
-              'Create an account with a real email address or your Google '
-              'account. Email accounts must verify before onboarding.',
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              'Manage properties, pay rent, and track your lease.',
+              style: Theme.of(context).textTheme.bodyLarge?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
-              textAlign: TextAlign.center,
             ),
-            const SizedBox(height: 32),
-            TextFormField(
+            const SizedBox(height: 28),
+            AuthTextField(
+              label: 'Email Address',
               controller: _emailCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Email',
-                border: OutlineInputBorder(),
-              ),
+              hintText: 'name@example.com',
               keyboardType: TextInputType.emailAddress,
               textInputAction: TextInputAction.next,
+              autofillHints: const [AutofillHints.email],
               enabled: !_isLoading,
               validator: (value) {
-                if (value == null || value.trim().isEmpty) {
+                final email = value?.trim() ?? '';
+                if (email.isEmpty) {
                   return 'Please enter your email address.';
                 }
-                if (!RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$')
-                    .hasMatch(value.trim())) {
+                if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
                   return 'Please enter a valid email address.';
                 }
                 return null;
               },
             ),
-            const SizedBox(height: 16),
-            TextFormField(
+            const SizedBox(height: 20),
+            AuthTextField(
+              label: 'Password',
               controller: _pwdCtrl,
-              decoration: InputDecoration(
-                labelText: 'Password',
-                border: const OutlineInputBorder(),
-                suffixIcon: IconButton(
-                  icon: Icon(
-                    _obscurePassword ? Icons.visibility : Icons.visibility_off,
-                  ),
-                  onPressed: () =>
-                      setState(() => _obscurePassword = !_obscurePassword),
-                ),
-              ),
-              obscureText: _obscurePassword,
+              hintText: 'Create a password',
               textInputAction: TextInputAction.next,
+              autofillHints: const [AutofillHints.newPassword],
+              obscureText: _obscurePassword,
               enabled: !_isLoading,
               validator: (value) {
                 if (value == null || value.isEmpty) {
@@ -191,26 +176,25 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 }
                 return null;
               },
-            ),
-            const SizedBox(height: 16),
-            TextFormField(
-              controller: _confirmPwdCtrl,
-              decoration: InputDecoration(
-                labelText: 'Confirm Password',
-                border: const OutlineInputBorder(),
-                suffixIcon: IconButton(
-                  icon: Icon(
-                    _obscureConfirmPassword
-                        ? Icons.visibility
-                        : Icons.visibility_off,
-                  ),
-                  onPressed: () => setState(
-                    () => _obscureConfirmPassword = !_obscureConfirmPassword,
-                  ),
+              suffixIcon: IconButton(
+                tooltip: _obscurePassword ? 'Show password' : 'Hide password',
+                icon: Icon(
+                  _obscurePassword
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
                 ),
+                onPressed: () =>
+                    setState(() => _obscurePassword = !_obscurePassword),
               ),
-              obscureText: _obscureConfirmPassword,
+            ),
+            const SizedBox(height: 20),
+            AuthTextField(
+              label: 'Confirm Password',
+              controller: _confirmPwdCtrl,
+              hintText: 'Confirm your password',
               textInputAction: TextInputAction.done,
+              autofillHints: const [AutofillHints.newPassword],
+              obscureText: _obscureConfirmPassword,
               enabled: !_isLoading,
               onFieldSubmitted: (_) => _register(),
               validator: (value) {
@@ -222,49 +206,48 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 }
                 return null;
               },
+              suffixIcon: IconButton(
+                tooltip: _obscureConfirmPassword
+                    ? 'Show password'
+                    : 'Hide password',
+                icon: Icon(
+                  _obscureConfirmPassword
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                ),
+                onPressed: () => setState(
+                  () => _obscureConfirmPassword = !_obscureConfirmPassword,
+                ),
+              ),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 28),
             FilledButton(
               onPressed: _isLoading ? null : _register,
               style: FilledButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 16),
+                minimumSize: const Size.fromHeight(52),
+                backgroundColor: Theme.of(context).colorScheme.primary,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
               ),
               child: _isLoading
                   ? const SizedBox(
-                      height: 20,
                       width: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
                     )
                   : const Text('Create Account'),
             ),
-            const SizedBox(height: 24),
-            Row(
-              children: [
-                const Expanded(child: Divider()),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Text(
-                    'OR',
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.outline,
-                    ),
-                  ),
-                ),
-                const Expanded(child: Divider()),
-              ],
-            ),
-            const SizedBox(height: 24),
-            OutlinedButton(
+            const SizedBox(height: 20),
+            const AuthDivider(),
+            const SizedBox(height: 20),
+            GoogleSignInButton(
+              label: 'Sign up with Google',
               onPressed: _isLoading ? null : _googleLogin,
-              style: OutlinedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 16),
-              ),
-              child: const Text('Continue with Google'),
-            ),
-            const SizedBox(height: 32),
-            TextButton(
-              onPressed: _isLoading ? null : widget.onToggle,
-              child: const Text('Already have an account? Sign in'),
             ),
           ],
         ),

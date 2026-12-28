@@ -1,3 +1,5 @@
+import 'backend.dart';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -412,7 +414,7 @@ class FirebaseLandlordPaymentReviewRepository
     await _requireLandlordUid();
     final payload = request.toCallablePayload();
     final response = await _functions
-        .httpsCallable('verifyUpiPayment')
+        .backendCallable('verifyUpiPayment')
         .call<Object?>(payload);
     return VerifyUpiPaymentResult.fromCallableResponse(
       response.data,
@@ -459,7 +461,7 @@ class FirebaseLandlordPaymentReviewRepository
   }) async {
     await _requireLandlordUid();
     final response = await _functions
-        .httpsCallable('undoUpiPaymentReview')
+        .backendCallable('undoUpiPaymentReview')
         .call<Object?>({
           'paymentId': paymentId,
           'reviewActionId': reviewActionId,

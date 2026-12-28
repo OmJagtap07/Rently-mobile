@@ -1,3 +1,5 @@
+import 'backend.dart';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -414,7 +416,7 @@ class FirebaseLandlordBillingLedgerRepository
     if (rentChargeId.trim().isEmpty || rentChargeId.contains('/')) {
       throw ArgumentError.value(rentChargeId, 'rentChargeId');
     }
-    final response = await _functions.httpsCallable('sendRentReminder').call({
+    final response = await _functions.backendCallable('sendRentReminder').call({
       'rentChargeId': rentChargeId,
     });
     final data = response.data;

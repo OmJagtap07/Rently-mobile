@@ -1,3 +1,5 @@
+import '../services/backend.dart';
+
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
@@ -115,7 +117,7 @@ class AuthService implements AuthenticationService {
     required String fullName,
     required String phone,
   }) async {
-    final callable = _functions.httpsCallable('completeOnboarding');
+    final callable = _functions.backendCallable('completeOnboarding');
     await callable.call({'role': role, 'fullName': fullName, 'phone': phone});
     await _auth.currentUser?.getIdToken(true);
   }

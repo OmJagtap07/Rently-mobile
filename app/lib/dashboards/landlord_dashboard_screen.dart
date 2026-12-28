@@ -13,7 +13,6 @@ import '../services/security_deposit_repository.dart';
 import '../services/landlord_payment_profile_repository.dart';
 import 'landlord/add_property_screen.dart';
 import 'landlord/landlord_dashboard_overview.dart';
-import 'landlord/landlord_payment_review_screen.dart';
 import 'landlord/landlord_payment_history_screen.dart';
 import 'landlord/landlord_payment_settings_screen.dart';
 import 'landlord/landlord_security_deposit_screen.dart';
@@ -50,6 +49,7 @@ class LandlordDashboardScreen extends StatefulWidget {
 
 class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
   int _currentIndex = 0;
+  int _billingTabIndex = 0;
   late Stream<QuerySnapshot<Map<String, dynamic>>> _landlordPropertiesStream;
   late Stream<QuerySnapshot<Map<String, dynamic>>> _landlordUnitsStream;
   late Stream<QuerySnapshot<Map<String, dynamic>>> _landlordLeasesStream;
@@ -365,9 +365,18 @@ class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
       onAddProperty: _showAddPropertyScreen,
       paymentReviewRepository: _paymentReviewRepository,
       pendingDepositAttemptsStream: _pendingDepositAttemptsStream,
-      onReviewPayments: () => setState(() => _currentIndex = 5),
-      onReviewSecurityDeposits: () => setState(() => _currentIndex = 5),
-      onViewLedger: () => setState(() => _currentIndex = 7),
+      onReviewPayments: () => setState(() {
+        _currentIndex = 3;
+        _billingTabIndex = 3;
+      }),
+      onReviewSecurityDeposits: () => setState(() {
+        _currentIndex = 3;
+        _billingTabIndex = 3;
+      }),
+      onViewLedger: () => setState(() {
+        _currentIndex = 3;
+        _billingTabIndex = 0;
+      }),
       onOpenProperty: (property) {
         Navigator.push(
           context,
@@ -966,11 +975,6 @@ class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
                   onTap: _openLandlordPaymentSettings,
                 ),
                 _LandlordProfileAction(
-                  icon: Icons.fact_check_outlined,
-                  label: 'Payment review',
-                  onTap: () => setState(() => _currentIndex = 5),
-                ),
-                _LandlordProfileAction(
                   icon: Icons.lock_outline,
                   label: 'Security deposits',
                   onTap: () => setState(() => _currentIndex = 6),
@@ -1082,12 +1086,16 @@ class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
             2 => _buildJoinRequestsTab(propertiesSnapshot),
             3 => LandlordBillingScreen(
               monthlyBillingRepository: _propertyService,
+              paymentReviewRepository: _paymentReviewRepository,
+              securityDepositRepository: _securityDepositRepository,
+              initialTabIndex: _billingTabIndex,
+              onTabChanged: (index) {
+                if (_billingTabIndex != index) {
+                  setState(() => _billingTabIndex = index);
+                }
+              },
             ),
             4 => _buildProfileTab(),
-            5 => LandlordPaymentReviewScreen(
-              repository: _paymentReviewRepository,
-              securityDepositRepository: _securityDepositRepository,
-            ),
             6 => LandlordSecurityDepositScreen(
               repository: _securityDepositRepository,
             ),

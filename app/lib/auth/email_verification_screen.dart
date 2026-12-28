@@ -162,8 +162,9 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen>
           ),
           const SizedBox(height: 12),
           Text(
-            'We sent a verification link to ${widget.email ?? 'your email '
-                    'address'}. Verify it before continuing to profile setup.',
+            'Verify your email before continuing to profile setup. Check your '
+            'inbox and spam folder for a message from Firebase. If it has not '
+            'arrived, tap Resend verification email below.',
             textAlign: TextAlign.center,
             style: theme.textTheme.bodyMedium,
           ),

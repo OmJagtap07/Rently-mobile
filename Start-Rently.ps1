@@ -7,7 +7,7 @@ $SdkDir = "D:\Android\SDK"
 $Adb = Join-Path $SdkDir "platform-tools\adb.exe"
 $EmulatorExe = Join-Path $SdkDir "emulator\emulator.exe"
 $AvdName = "Medium_Phone_API_37.0"
-$FirebaseProjectId = "tripcircule"
+$FirebaseProjectId = "rently07"
 $FirebasePorts = @(9099, 8080, 5001, 4000)
 
 function Test-ListeningPort([int]$Port) {

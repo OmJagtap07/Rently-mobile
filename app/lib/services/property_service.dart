@@ -1,3 +1,5 @@
+import 'backend.dart';
+
 import 'dart:async';
 import 'dart:math';
 
@@ -262,7 +264,7 @@ class PropertyService
     required int securityDepositRequiredPaise,
     String? joiningDate,
   }) async {
-    final callable = _functions.httpsCallable('acceptJoinRequest');
+    final callable = _functions.backendCallable('acceptJoinRequest');
     await callable.call({
       'joinRequestId': joinRequestId,
       'unitId': unitId,
@@ -280,9 +282,9 @@ class PropertyService
         'A lease ID and rent due day from 1 through 31 are required.',
       );
     }
-    final result = await _functions.httpsCallable('updateLeaseRentDueDay').call(
-      {'leaseId': leaseId, 'rentDueDay': rentDueDay},
-    );
+    final result = await _functions
+        .backendCallable('updateLeaseRentDueDay')
+        .call({'leaseId': leaseId, 'rentDueDay': rentDueDay});
     final data = result.data;
     if (data is! Map ||
         data['success'] != true ||
@@ -313,7 +315,7 @@ class PropertyService
     required String endDate,
     String? endReason,
   }) async {
-    final callable = _functions.httpsCallable('endLease');
+    final callable = _functions.backendCallable('endLease');
     await callable.call({
       'leaseId': leaseId,
       'endDate': endDate,
@@ -386,7 +388,7 @@ class PropertyService
     }
 
     calculateSubtotal(lineItems);
-    final callable = _functions.httpsCallable('saveRentChargeDraft');
+    final callable = _functions.backendCallable('saveRentChargeDraft');
     try {
       final result = await callable.call({
         'leaseId': lease.id,
@@ -424,7 +426,7 @@ class PropertyService
 
   @override
   Future<FinalizedRentCharge> finalize(String rentChargeId) async {
-    final result = await _functions.httpsCallable('finalizeRentCharge').call({
+    final result = await _functions.backendCallable('finalizeRentCharge').call({
       'rentChargeId': rentChargeId,
     });
     final data = Map<String, dynamic>.from(result.data as Map);
@@ -492,7 +494,7 @@ class PropertyService
 
   /// Resolve a join code to get preview information about a property.
   Future<Map<String, dynamic>> resolveJoinCode(String joinCode) async {
-    final callable = _functions.httpsCallable('resolveJoinCode');
+    final callable = _functions.backendCallable('resolveJoinCode');
     final result = await callable.call({'joinCode': joinCode.trim()});
     return Map<String, dynamic>.from(result.data as Map);
   }
@@ -503,7 +505,7 @@ class PropertyService
     String? message,
     TenantJoinApplication? application,
   }) async {
-    final callable = _functions.httpsCallable('createJoinRequest');
+    final callable = _functions.backendCallable('createJoinRequest');
     final result = await callable.call({
       'propertyId': propertyId,
       if ((application?.message ?? message)?.trim().isNotEmpty == true)
@@ -535,7 +537,7 @@ class PropertyService
       if (requestInProgress) return;
       requestInProgress = true;
       try {
-        final callable = _functions.httpsCallable(
+        final callable = _functions.backendCallable(
           'getPendingRequestAvailability',
         );
         final result = await callable.call({'propertyId': propertyId});
