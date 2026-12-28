@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../models/property_address.dart';
 import '../../services/monthly_billing_repository.dart';
 import '../../services/property_service.dart';
 import '../../services/property_payment_details.dart';
+import '../../services/tenant_invite_links.dart';
 import '../../widgets/property_qr_image_upload_field.dart';
+
 import '../offerently_dashboard_design.dart';
 import 'landlord_expense_management_screen.dart';
 
@@ -44,6 +47,41 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
     _billingMonth = '${now.year}-${now.month.toString().padLeft(2, '0')}';
     _leasesStream = _propertyService.watchLandlordLeases();
     _chargesStream = _propertyService.watchChargesForMonth(_billingMonth);
+  }
+
+  Future<void> _copyInviteValue(String value, String label) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: value));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('$label copied.')));
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not copy the $label: ${error.message}')),
+      );
+    }
+  }
+
+  Future<void> _shareInviteOnWhatsApp({
+    required String propertyName,
+    required String joinCode,
+  }) async {
+    try {
+      final launched = await launchUrl(
+        tenantInviteWhatsAppUri(propertyName: propertyName, joinCode: joinCode),
+        mode: LaunchMode.externalApplication,
+      );
+      if (!mounted || launched) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not open WhatsApp to share.')),
+      );
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not open WhatsApp: ${error.message}')),
+      );
+    }
   }
 
   void _showEditUpiConfigurationDialog() {
@@ -701,6 +739,7 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
                         ConnectionState.waiting,
                     chargesError: chargesSnapshot.error,
                     qrImageUrl: qrImageUrl,
+                    joinCode: joinCode,
                   );
                 },
               );
@@ -727,6 +766,7 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
     required bool chargesLoading,
     required Object? chargesError,
     required String qrImageUrl,
+    required String joinCode,
   }) {
     final leaseByUnit = {for (final lease in leases) lease.unitId: lease};
     final occupiedCount = units
@@ -780,6 +820,78 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
               photoUrl: photoUrl,
               amenities: amenities,
             ),
+            if (isValidTenantJoinCode(joinCode)) ...[
+              const SizedBox(height: 14),
+              Card(
+                key: const Key('property-tenant-invite'),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        'Invite a tenant',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Share this link with someone who has Rently installed, '
+                        'or send the code in WhatsApp.',
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        'JOIN CODE',
+                        style: Theme.of(context).textTheme.labelSmall,
+                      ),
+                      const SizedBox(height: 4),
+                      SelectableText(
+                        joinCode,
+                        key: const Key('property-tenant-join-code'),
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 2,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        'INVITE LINK',
+                        style: Theme.of(context).textTheme.labelSmall,
+                      ),
+                      const SizedBox(height: 4),
+                      SelectableText(
+                        tenantInviteUri(joinCode).toString(),
+                        key: const Key('property-tenant-invite-link'),
+                      ),
+                      const SizedBox(height: 14),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          OutlinedButton.icon(
+                            key: const Key('copy-property-invite-link'),
+                            onPressed: () => _copyInviteValue(
+                              tenantInviteUri(joinCode).toString(),
+                              'Invite link',
+                            ),
+                            icon: const Icon(Icons.link),
+                            label: const Text('Copy link'),
+                          ),
+                          FilledButton.icon(
+                            key: const Key('share-property-invite-whatsapp'),
+                            onPressed: () => _shareInviteOnWhatsApp(
+                              propertyName: name,
+                              joinCode: joinCode,
+                            ),
+                            icon: const Icon(Icons.chat_outlined),
+                            label: const Text('WhatsApp'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
             if (unitsError != null) ...[
               const SizedBox(height: 10),
               _PropertyDetailNotice(

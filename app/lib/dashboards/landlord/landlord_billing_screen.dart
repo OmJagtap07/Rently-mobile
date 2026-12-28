@@ -1,8 +1,9 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:file_saver/file_saver.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:pdf/pdf.dart' as pdf;
 import 'package:pdf/widgets.dart' as pw;
 
 import '../../design_system/rently_currency.dart';
@@ -439,9 +440,10 @@ class _LandlordBillingScreenState extends State<LandlordBillingScreen>
   List<_LedgerRow> _exportRows(
     BillingLedgerSnapshot snapshot, {
     String? tenantId,
+    bool includeHeldDeposits = true,
   }) {
     final rows = _buildRows(snapshot, tenantOverride: tenantId);
-    if (tenantId == null) return rows;
+    if (tenantId == null || !includeHeldDeposits) return rows;
 
     final heldRows = snapshot.securityDeposits
         .where((deposit) => deposit.tenantId == tenantId)
@@ -533,71 +535,116 @@ class _LandlordBillingScreenState extends State<LandlordBillingScreen>
     }
   }
 
-  Future<void> _exportPdf(
-    BillingLedgerSnapshot snapshot, {
-    String? tenantId,
-  }) async {
-    final rows = _exportRows(snapshot, tenantId: tenantId);
+  Future<void> _exportPdf({String? tenantId}) async {
+    final range = await _showPdfPeriodDialog();
+    if (range == null || !mounted) return;
     final name = tenantId == null ? 'rently-ledger' : 'tenant-statement';
     try {
+      final snapshot = await _ledgerRepository.load(
+        startDate: range.start,
+        endDate: range.end,
+      );
+      final rows = _exportRows(
+        snapshot,
+        tenantId: tenantId,
+        includeHeldDeposits: false,
+      );
+      final regularFont = pw.Font.ttf(
+        await rootBundle.load('assets/fonts/Inter-Regular.ttf'),
+      );
+      final boldFont = pw.Font.ttf(
+        await rootBundle.load('assets/fonts/Inter-Bold.ttf'),
+      );
       final document = pw.Document();
       document.addPage(
         pw.MultiPage(
+          theme: pw.ThemeData.withFont(base: regularFont, bold: boldFont),
+          pageFormat: pdf.PdfPageFormat.a4.landscape,
+          margin: const pw.EdgeInsets.all(24),
           build: (context) => [
             pw.Text(
               tenantId == null ? 'Rently billing ledger' : 'Tenant statement',
               style: pw.TextStyle(fontSize: 20, fontWeight: pw.FontWeight.bold),
             ),
             pw.SizedBox(height: 8),
-            pw.Text('Period: $_periodLabel'),
-            pw.SizedBox(height: 16),
+            pw.Text('Report period: ${_dateRangeLabel(range)}'),
+            pw.SizedBox(height: 14),
             pw.TableHelper.fromTextArray(
               headers: const [
-                'Date',
+                'Rent cycle month',
                 'Tenant',
                 'Property / unit',
                 'Type',
                 'Amount',
                 'Status',
-                'UTR',
-                'Confirmed',
+                'Confirmed date',
               ],
+              headerStyle: pw.TextStyle(
+                fontSize: 8,
+                fontWeight: pw.FontWeight.bold,
+                color: pdf.PdfColors.white,
+              ),
+              headerDecoration: const pw.BoxDecoration(
+                color: pdf.PdfColor.fromInt(0xFF145C50),
+              ),
+              cellStyle: const pw.TextStyle(fontSize: 8),
+              cellPadding: const pw.EdgeInsets.symmetric(
+                horizontal: 6,
+                vertical: 7,
+              ),
+              columnWidths: const {
+                0: pw.FlexColumnWidth(1.05),
+                1: pw.FlexColumnWidth(1.35),
+                2: pw.FlexColumnWidth(1.8),
+                3: pw.FlexColumnWidth(1.45),
+                4: pw.FlexColumnWidth(1.05),
+                5: pw.FlexColumnWidth(0.9),
+                6: pw.FlexColumnWidth(1.05),
+              },
+              cellAlignments: const {
+                0: pw.Alignment.centerLeft,
+                1: pw.Alignment.centerLeft,
+                2: pw.Alignment.centerLeft,
+                3: pw.Alignment.centerLeft,
+                4: pw.Alignment.centerRight,
+                5: pw.Alignment.center,
+                6: pw.Alignment.center,
+              },
+              border: pw.TableBorder(
+                horizontalInside: const pw.BorderSide(
+                  color: pdf.PdfColor.fromInt(0xFFE0E7E4),
+                  width: 0.5,
+                ),
+                bottom: const pw.BorderSide(
+                  color: pdf.PdfColor.fromInt(0xFFE0E7E4),
+                  width: 0.5,
+                ),
+              ),
               data: rows
                   .map((row) {
-                    final latest = row.paymentAttempts.isEmpty
-                        ? null
-                        : row.paymentAttempts.last;
-                    final depositAttempt = row.depositAttempt;
-                    final confirmedAt =
-                        latest?.reviewedAt ?? depositAttempt?.reviewedAt;
+                    final confirmedAt = _confirmedDateFor(row);
+                    final billingMonth = row.rentCharge?.billingMonth;
                     return [
-                      row.date?.toIso8601String().substring(0, 10) ?? '',
+                      billingMonth == null
+                          ? '—'
+                          : _monthLabelForKey(billingMonth),
                       row.lease.tenantName,
                       '${row.lease.propertyName} / ${row.lease.roomNumber}',
                       row.typeLabel,
                       formatIndianRupeesFromPaise(row.amountPaise),
                       _statusLabel(row.status),
-                      latest?.transactionRef ??
-                          depositAttempt?.transactionRef ??
-                          '',
                       confirmedAt?.toIso8601String().substring(0, 10) ?? '',
                     ];
                   })
                   .toList(growable: false),
-            ),
-            pw.SizedBox(height: 10),
-            pw.Text(
-              'Payment references and confirmation dates are included where '
-              'the source records contain them.',
-              style: const pw.TextStyle(fontSize: 9),
             ),
           ],
         ),
       );
       final savedPath = await (widget.savePdfAs ?? _saveLedgerPdfAs)(
         name:
-            '$name-${_periodStart.year}-'
-            '${_periodStart.month.toString().padLeft(2, '0')}',
+            '$name-${_fileDateLabel(range.start)}-'
+            '${_fileDateLabel(range.end)}',
         bytes: await document.save(),
       );
       if (!mounted || savedPath == null || savedPath.isEmpty) return;
@@ -610,6 +657,16 @@ class _LandlordBillingScreenState extends State<LandlordBillingScreen>
         context,
       ).showSnackBar(SnackBar(content: Text('Could not export PDF: $error')));
     }
+  }
+
+  Future<DateTimeRange?> _showPdfPeriodDialog() {
+    return showDialog<DateTimeRange>(
+      context: context,
+      builder: (context) => _PdfExportPeriodDialog(
+        initialMonth: _selectedMonth,
+        initialRange: _customRange,
+      ),
+    );
   }
 
   Widget _periodControls() {
@@ -993,7 +1050,7 @@ class _LandlordBillingScreenState extends State<LandlordBillingScreen>
               IconButton(
                 key: const Key('billing-ledger-export-pdf'),
                 tooltip: 'Download PDF',
-                onPressed: () => _exportPdf(snapshot),
+                onPressed: () => _exportPdf(),
                 icon: const Icon(Icons.picture_as_pdf_outlined),
               ),
               if (_tenantFilter != _allLedgerFilter)
@@ -1004,7 +1061,7 @@ class _LandlordBillingScreenState extends State<LandlordBillingScreen>
                     if (format == 'csv') {
                       _exportCsv(snapshot, tenantId: _tenantFilter);
                     } else {
-                      _exportPdf(snapshot, tenantId: _tenantFilter);
+                      _exportPdf(tenantId: _tenantFilter);
                     }
                   },
                   itemBuilder: (context) => const [
@@ -1246,6 +1303,280 @@ class _LandlordBillingScreenState extends State<LandlordBillingScreen>
       ],
     );
   }
+}
+
+enum _PdfExportPeriod { month, year, multipleMonths, customDates }
+
+class _PdfExportPeriodDialog extends StatefulWidget {
+  const _PdfExportPeriodDialog({
+    required this.initialMonth,
+    required this.initialRange,
+  });
+
+  final DateTime initialMonth;
+  final DateTimeRange? initialRange;
+
+  @override
+  State<_PdfExportPeriodDialog> createState() => _PdfExportPeriodDialogState();
+}
+
+class _PdfExportPeriodDialogState extends State<_PdfExportPeriodDialog> {
+  late DateTime _startMonth;
+  late DateTime _endMonth;
+  late int _year;
+  late DateTimeRange? _customRange;
+  _PdfExportPeriod _period = _PdfExportPeriod.month;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _startMonth = DateTime(widget.initialMonth.year, widget.initialMonth.month);
+    _endMonth = _startMonth;
+    _year = _startMonth.year;
+    _customRange = widget.initialRange;
+  }
+
+  DateTime get _firstAllowedDate => DateTime(2000);
+  DateTime get _lastAllowedDate => DateTime(DateTime.now().year + 5, 12, 31);
+
+  Future<void> _pickMonth({required bool start}) async {
+    final selected = await showDatePicker(
+      context: context,
+      initialDate: start ? _startMonth : _endMonth,
+      firstDate: _firstAllowedDate,
+      lastDate: _lastAllowedDate,
+      helpText: start
+          ? 'Select first report month'
+          : 'Select last report month',
+    );
+    if (selected == null || !mounted) return;
+    setState(() {
+      final month = DateTime(selected.year, selected.month);
+      if (start) {
+        _startMonth = month;
+      } else {
+        _endMonth = month;
+      }
+      _error = null;
+    });
+  }
+
+  Future<void> _pickCustomRange() async {
+    final firstMonth = _startMonth.isAfter(_endMonth) ? _endMonth : _startMonth;
+    final lastMonth = _startMonth.isAfter(_endMonth) ? _startMonth : _endMonth;
+    final range = await showDateRangePicker(
+      context: context,
+      firstDate: _firstAllowedDate,
+      lastDate: _lastAllowedDate,
+      initialDateRange:
+          _customRange ??
+          DateTimeRange(
+            start: firstMonth,
+            end: DateTime(lastMonth.year, lastMonth.month + 1, 0),
+          ),
+      helpText: 'Select report start and end dates',
+    );
+    if (range == null || !mounted) return;
+    setState(() {
+      _customRange = DateTimeRange(
+        start: DateTime(range.start.year, range.start.month, range.start.day),
+        end: DateTime(range.end.year, range.end.month, range.end.day),
+      );
+      _error = null;
+    });
+  }
+
+  DateTimeRange? _resolveRange() {
+    switch (_period) {
+      case _PdfExportPeriod.month:
+        return DateTimeRange(
+          start: _startMonth,
+          end: DateTime(_startMonth.year, _startMonth.month + 1, 0),
+        );
+      case _PdfExportPeriod.year:
+        return DateTimeRange(
+          start: DateTime(_year),
+          end: DateTime(_year, 12, 31),
+        );
+      case _PdfExportPeriod.multipleMonths:
+        if (_startMonth.isAfter(_endMonth)) return null;
+        return DateTimeRange(
+          start: _startMonth,
+          end: DateTime(_endMonth.year, _endMonth.month + 1, 0),
+        );
+      case _PdfExportPeriod.customDates:
+        return _customRange;
+    }
+  }
+
+  void _export() {
+    final range = _resolveRange();
+    if (range == null) {
+      setState(() {
+        _error = _period == _PdfExportPeriod.multipleMonths
+            ? 'The first month must not be after the last month.'
+            : 'Select a valid report date range.';
+      });
+      return;
+    }
+    Navigator.of(context).pop(range);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final years = [for (var year = now.year + 5; year >= 2000; year--) year];
+    return AlertDialog(
+      title: const Text('Export PDF report'),
+      content: SingleChildScrollView(
+        child: SizedBox(
+          width: 480,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              DropdownButtonFormField<_PdfExportPeriod>(
+                key: const Key('pdf-export-period'),
+                isExpanded: true,
+                initialValue: _period,
+                decoration: const InputDecoration(labelText: 'Report period'),
+                items: const [
+                  DropdownMenuItem(
+                    value: _PdfExportPeriod.month,
+                    child: Text('Monthly report'),
+                  ),
+                  DropdownMenuItem(
+                    value: _PdfExportPeriod.year,
+                    child: Text('Yearly report'),
+                  ),
+                  DropdownMenuItem(
+                    value: _PdfExportPeriod.multipleMonths,
+                    child: Text('Multiple months'),
+                  ),
+                  DropdownMenuItem(
+                    value: _PdfExportPeriod.customDates,
+                    child: Text('Custom start and end dates'),
+                  ),
+                ],
+                onChanged: (value) {
+                  if (value == null) return;
+                  setState(() {
+                    _period = value;
+                    _error = null;
+                  });
+                },
+              ),
+              const SizedBox(height: 12),
+              if (_period == _PdfExportPeriod.month)
+                OutlinedButton.icon(
+                  key: const Key('pdf-export-month'),
+                  onPressed: () => _pickMonth(start: true),
+                  icon: const Icon(Icons.calendar_month),
+                  label: Text(_monthLabelForKey(_monthKey(_startMonth))),
+                ),
+              if (_period == _PdfExportPeriod.year)
+                DropdownButtonFormField<int>(
+                  key: const Key('pdf-export-year'),
+                  isExpanded: true,
+                  initialValue: _year,
+                  decoration: const InputDecoration(labelText: 'Year'),
+                  items: years
+                      .map(
+                        (year) => DropdownMenuItem(
+                          value: year,
+                          child: Text(year.toString()),
+                        ),
+                      )
+                      .toList(growable: false),
+                  onChanged: (year) {
+                    if (year != null) setState(() => _year = year);
+                  },
+                ),
+              if (_period == _PdfExportPeriod.multipleMonths)
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    OutlinedButton(
+                      key: const Key('pdf-export-start-month'),
+                      onPressed: () => _pickMonth(start: true),
+                      child: Text(
+                        'From ${_monthLabelForKey(_monthKey(_startMonth))}',
+                      ),
+                    ),
+                    OutlinedButton(
+                      key: const Key('pdf-export-end-month'),
+                      onPressed: () => _pickMonth(start: false),
+                      child: Text(
+                        'To ${_monthLabelForKey(_monthKey(_endMonth))}',
+                      ),
+                    ),
+                  ],
+                ),
+              if (_period == _PdfExportPeriod.customDates)
+                OutlinedButton.icon(
+                  key: const Key('pdf-export-custom-range'),
+                  onPressed: _pickCustomRange,
+                  icon: const Icon(Icons.date_range),
+                  label: Text(
+                    _customRange == null
+                        ? 'Choose start and end dates'
+                        : '${_dateLabel(_customRange!.start)} – '
+                              '${_dateLabel(_customRange!.end)}',
+                  ),
+                ),
+              if (_error != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  _error!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const Key('pdf-export-confirm'),
+          onPressed: _export,
+          child: const Text('Export PDF'),
+        ),
+      ],
+    );
+  }
+}
+
+String _monthKey(DateTime date) =>
+    '${date.year.toString().padLeft(4, '0')}-'
+    '${date.month.toString().padLeft(2, '0')}';
+
+String _fileDateLabel(DateTime date) =>
+    '${date.year.toString().padLeft(4, '0')}-'
+    '${date.month.toString().padLeft(2, '0')}-'
+    '${date.day.toString().padLeft(2, '0')}';
+
+String _dateRangeLabel(DateTimeRange range) =>
+    '${_dateLabel(range.start)} – ${_dateLabel(range.end)}';
+
+DateTime? _confirmedDateFor(_LedgerRow row) {
+  if (row.depositAttempt?.status == 'verified') {
+    return row.depositAttempt?.reviewedAt;
+  }
+  final verifiedAttempts =
+      row.paymentAttempts
+          .where((attempt) => attempt.status == 'verified')
+          .toList()
+        ..sort((left, right) {
+          final leftDate = left.reviewedAt ?? DateTime(1);
+          final rightDate = right.reviewedAt ?? DateTime(1);
+          return leftDate.compareTo(rightDate);
+        });
+  return verifiedAttempts.isEmpty ? null : verifiedAttempts.last.reviewedAt;
 }
 
 class _LedgerRow {

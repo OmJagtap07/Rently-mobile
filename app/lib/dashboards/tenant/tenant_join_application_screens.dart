@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../models/tenant_join_application.dart';
+import '../../services/tenant_invite_links.dart';
 import '../offerently_dashboard_design.dart';
 
 typedef ResolveTenantProperty = Future<Map<String, dynamic>> Function(
@@ -19,6 +20,8 @@ class TenantJoinPropertyScreen extends StatefulWidget {
     required this.submitApplication,
     this.initialTenantName = '',
     this.initialTenantPhone = '',
+    this.initialJoinCode,
+    this.onInitialJoinCodeApplied,
     super.key,
   });
 
@@ -26,6 +29,8 @@ class TenantJoinPropertyScreen extends StatefulWidget {
   final SubmitTenantApplication submitApplication;
   final String initialTenantName;
   final String initialTenantPhone;
+  final String? initialJoinCode;
+  final ValueChanged<String>? onInitialJoinCodeApplied;
 
   @override
   State<TenantJoinPropertyScreen> createState() =>
@@ -36,6 +41,33 @@ class _TenantJoinPropertyScreenState extends State<TenantJoinPropertyScreen> {
   final _codeController = TextEditingController();
   String? _errorText;
   bool _isResolving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _applyInitialJoinCode();
+  }
+
+  @override
+  void didUpdateWidget(covariant TenantJoinPropertyScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialJoinCode != widget.initialJoinCode) {
+      _applyInitialJoinCode();
+    }
+  }
+
+  void _applyInitialJoinCode() {
+    final code = widget.initialJoinCode?.trim().toUpperCase();
+    if (code == null || !isValidTenantJoinCode(code)) return;
+    _codeController.text = code;
+    final onApplied = widget.onInitialJoinCodeApplied;
+    if (onApplied == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.initialJoinCode?.trim().toUpperCase() == code) {
+        onApplied(code);
+      }
+    });
+  }
 
   @override
   void dispose() {

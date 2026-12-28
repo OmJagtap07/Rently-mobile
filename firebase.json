@@ -46,5 +46,25 @@
         "supportEmail": "support@undefined.firebaseapp.com"
       }
     }
+  },
+  "hosting": {
+    "site": "rently07",
+    "public": "hosting/public",
+    "cleanUrls": true,
+    "ignore": [
+      "firebase.json",
+      "**/node_modules/**"
+    ],
+    "headers": [
+      {
+        "source": "/.well-known/assetlinks.json",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "public, max-age=300"
+          }
+        ]
+      }
+    ]
   }
 }

@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.omjagtap.rently",
+      "sha256_cert_fingerprints": [
+        "3F:F1:02:F8:B3:B9:13:4C:18:84:D0:8B:45:CB:B3:18:AF:EE:75:28:D9:89:96:AA:5A:60:F4:77:62:9F:E7:2B"
+      ]
+    }
+  }
+]

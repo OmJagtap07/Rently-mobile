@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#193b32">
+  <title>Join with Rently</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #193b32;
+      background: #f4f7f5;
+    }
+    body {
+      box-sizing: border-box;
+      display: grid;
+      min-height: 100vh;
+      margin: 0;
+      padding: 24px;
+      place-items: center;
+    }
+    main {
+      width: min(100%, 420px);
+      box-sizing: border-box;
+      padding: 32px;
+      border-radius: 20px;
+      background: white;
+      box-shadow: 0 12px 40px #193b3214;
+    }
+    h1 { margin-top: 0; }
+    p { line-height: 1.55; }
+    .code {
+      margin: 24px 0;
+      padding: 18px;
+      border: 1px dashed #7b968b;
+      border-radius: 12px;
+      background: #f4f7f5;
+      font-size: 1.8rem;
+      font-weight: 700;
+      letter-spacing: 0.16em;
+      text-align: center;
+    }
+    a, button {
+      box-sizing: border-box;
+      display: block;
+      width: 100%;
+      margin-top: 12px;
+      padding: 14px 18px;
+      border: 0;
+      border-radius: 10px;
+      background: #193b32;
+      color: white;
+      cursor: pointer;
+      font: inherit;
+      font-weight: 650;
+      text-align: center;
+      text-decoration: none;
+    }
+    button.secondary {
+      border: 1px solid #b8c7c0;
+      background: white;
+      color: #193b32;
+    }
+    [hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>You're invited to Rently</h1>
+    <p>Use this invitation code to apply to the property shared with you.</p>
+    <div class="code" id="invite-code">Loading…</div>
+    <a id="open-app" hidden>Open in Rently</a>
+    <button class="secondary" id="copy-code" hidden>Copy invite code</button>
+    <p id="invalid-link" hidden>This invitation link is missing a valid code. Ask the landlord to share a new link.</p>
+    <p>If the app doesn't open, copy the code and enter it in Rently's tenant join screen.</p>
+  </main>
+  <script>
+    const code = (new URLSearchParams(location.search).get('code') || '').trim().toUpperCase();
+    const validCode = /^[A-HJ-NP-Z2-9]{8}$/.test(code);
+    const codeElement = document.getElementById('invite-code');
+    const openButton = document.getElementById('open-app');
+    const copyButton = document.getElementById('copy-code');
+    const invalidMessage = document.getElementById('invalid-link');
+
+    if (validCode) {
+      codeElement.textContent = code;
+      openButton.href = `rently://join?code=${encodeURIComponent(code)}`;
+      openButton.hidden = false;
+      copyButton.hidden = false;
+      copyButton.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(code);
+          copyButton.textContent = 'Code copied';
+        } catch (error) {
+          const selection = document.createElement('textarea');
+          selection.value = code;
+          selection.setAttribute('readonly', '');
+          selection.style.position = 'fixed';
+          selection.style.opacity = '0';
+          document.body.appendChild(selection);
+          selection.select();
+          const copied = document.execCommand('copy');
+          selection.remove();
+          if (!copied) throw error;
+          copyButton.textContent = 'Code copied';
+        }
+      });
+    } else {
+      codeElement.hidden = true;
+      invalidMessage.hidden = false;
+    }
+  </script>
+</body>
+</html>
