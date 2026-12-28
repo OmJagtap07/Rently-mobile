@@ -12,7 +12,10 @@ import '../dashboards/landlord_dashboard_screen.dart';
 import '../dashboards/tenant_dashboard_screen.dart';
 
 class AuthGate extends StatefulWidget {
-  const AuthGate({super.key});
+  const AuthGate({this.pendingJoinCode, this.onJoinCodeConsumed, super.key});
+
+  final String? pendingJoinCode;
+  final ValueChanged<String>? onJoinCodeConsumed;
 
   @override
   State<AuthGate> createState() => _AuthGateState();
@@ -56,6 +59,8 @@ class _AuthGateState extends State<AuthGate> {
           key: ValueKey(user.uid),
           user: user,
           onOnboarded: _reloadGate,
+          pendingJoinCode: widget.pendingJoinCode,
+          onJoinCodeConsumed: widget.onJoinCodeConsumed,
         );
       },
     );
@@ -66,11 +71,15 @@ class _AuthenticatedUserGate extends StatefulWidget {
   const _AuthenticatedUserGate({
     required this.user,
     required this.onOnboarded,
+    required this.pendingJoinCode,
+    required this.onJoinCodeConsumed,
     super.key,
   });
 
   final User user;
   final VoidCallback onOnboarded;
+  final String? pendingJoinCode;
+  final ValueChanged<String>? onJoinCodeConsumed;
 
   @override
   State<_AuthenticatedUserGate> createState() => _AuthenticatedUserGateState();
@@ -125,7 +134,12 @@ class _AuthenticatedUserGateState extends State<_AuthenticatedUserGate> {
               landlordId: widget.user.uid,
             );
           }
-          if (role == 'tenant') return const TenantDashboardScreen();
+          if (role == 'tenant') {
+            return TenantDashboardScreen(
+              initialJoinCode: widget.pendingJoinCode,
+              onJoinCodeConsumed: widget.onJoinCodeConsumed,
+            );
+          }
           return const Scaffold(
             body: Center(child: Text('Unknown role in user document.')),
           );

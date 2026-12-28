@@ -4,6 +4,36 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('prefills a join code received from an app invite link', (
+    tester,
+  ) async {
+    String? appliedCode;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: TenantJoinPropertyScreen(
+              initialJoinCode: 'abcd2345',
+              onInitialJoinCodeApplied: (code) => appliedCode = code,
+              resolveProperty: (_) async => const {},
+              submitApplication: (_, _) async => 'unused',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('tenant-property-code')))
+          .controller
+          ?.text,
+      'ABCD2345',
+    );
+    expect(appliedCode, 'ABCD2345');
+  });
+
   testWidgets('resolves a code and opens the live property application', (
     tester,
   ) async {

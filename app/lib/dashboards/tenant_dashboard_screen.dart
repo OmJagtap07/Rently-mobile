@@ -160,7 +160,14 @@ class TenantActiveTenancyContent extends StatelessWidget {
 }
 
 class TenantDashboardScreen extends StatefulWidget {
-  const TenantDashboardScreen({super.key});
+  const TenantDashboardScreen({
+    this.initialJoinCode,
+    this.onJoinCodeConsumed,
+    super.key,
+  });
+
+  final String? initialJoinCode;
+  final ValueChanged<String>? onJoinCodeConsumed;
 
   @override
   State<TenantDashboardScreen> createState() => _TenantDashboardScreenState();
@@ -572,6 +579,8 @@ class _TenantDashboardScreenState extends State<TenantDashboardScreen> {
           TenantJoinPropertyScreen(
             initialTenantName: fullName,
             initialTenantPhone: phone,
+            initialJoinCode: widget.initialJoinCode,
+            onInitialJoinCodeApplied: widget.onJoinCodeConsumed,
             resolveProperty: _propertyService.resolveJoinCode,
             submitApplication: (propertyId, application) =>
                 _propertyService.submitJoinRequest(

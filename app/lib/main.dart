@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:app_links/app_links.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -12,6 +13,7 @@ import 'auth/auth_gate.dart';
 import 'design_system/rently_theme.dart';
 import 'notifications/notification_service.dart';
 import 'notifications/notification_message_handler.dart';
+import 'services/tenant_invite_links.dart';
 
 const _useFirebaseEmulators = bool.fromEnvironment(
   'USE_FIREBASE_EMULATORS',
@@ -68,8 +70,57 @@ Future<void> main() async {
   runApp(const RentlyApp());
 }
 
-class RentlyApp extends StatelessWidget {
+class RentlyApp extends StatefulWidget {
   const RentlyApp({super.key});
+
+  @override
+  State<RentlyApp> createState() => _RentlyAppState();
+}
+
+class _RentlyAppState extends State<RentlyApp> {
+  final AppLinks _appLinks = AppLinks();
+  StreamSubscription<Uri>? _inviteLinkSubscription;
+  String? _pendingJoinCode;
+
+  @override
+  void initState() {
+    super.initState();
+    _inviteLinkSubscription = _appLinks.uriLinkStream.listen(
+      _handleInviteLink,
+      onError: (Object error, StackTrace stackTrace) {
+        debugPrint('Tenant invite link listener failed: $error');
+        debugPrintStack(stackTrace: stackTrace);
+      },
+    );
+    unawaited(_loadInitialInviteLink());
+  }
+
+  Future<void> _loadInitialInviteLink() async {
+    try {
+      final initialLink = await _appLinks.getInitialLink();
+      if (initialLink != null) _handleInviteLink(initialLink);
+    } on Exception catch (error, stackTrace) {
+      debugPrint('Could not read the initial tenant invite link: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
+  }
+
+  void _handleInviteLink(Uri uri) {
+    final code = tenantJoinCodeFromUri(uri);
+    if (code == null || !mounted || code == _pendingJoinCode) return;
+    setState(() => _pendingJoinCode = code);
+  }
+
+  void _consumeJoinCode(String code) {
+    if (_pendingJoinCode != code) return;
+    setState(() => _pendingJoinCode = null);
+  }
+
+  @override
+  void dispose() {
+    unawaited(_inviteLinkSubscription?.cancel());
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -78,7 +129,10 @@ class RentlyApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: RentlyTheme.light,
       themeMode: ThemeMode.light,
-      home: const AuthGate(),
+      home: AuthGate(
+        pendingJoinCode: _pendingJoinCode,
+        onJoinCodeConsumed: _consumeJoinCode,
+      ),
       builder: (context, child) =>
           _NotificationFeedbackHost(child: child ?? const SizedBox.shrink()),
     );

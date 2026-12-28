@@ -62,11 +62,107 @@ void main() {
 
     await tester.tap(find.byKey(const Key('billing-ledger-export-pdf')));
     await tester.pumpAndSettle();
+    expect(find.text('Export PDF report'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byKey(const Key('pdf-export-confirm')));
+    await tester.pumpAndSettle();
 
-    expect(savedName, 'rently-ledger-2026-12');
+    expect(savedName, 'rently-ledger-2026-12-01-2026-12-31');
+    expect(_LedgerRepository.lastStartDate, DateTime(2026, 12, 1));
+    expect(_LedgerRepository.lastEndDate, DateTime(2026, 12, 31));
     expect(savedBytes, isNotNull);
     expect(String.fromCharCodes(savedBytes!.take(4)), '%PDF');
     expect(find.text('PDF saved successfully.'), findsOneWidget);
+  });
+
+  testWidgets('exports a yearly PDF for the selected year', (tester) async {
+    String? savedName;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LandlordBillingScreen(
+            monthlyBillingRepository: _MonthlyBillingRepository(),
+            ledgerRepository: _LedgerRepository(),
+            settingsRepository: _BillingSettingsRepository(),
+            initialDate: DateTime(2026, 12),
+            savePdfAs: ({required name, required bytes}) async {
+              savedName = name;
+              return '/Downloads/$name.pdf';
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('billing-ledger-export-pdf')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('pdf-export-period')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Yearly report').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('pdf-export-confirm')));
+    await tester.pumpAndSettle();
+
+    expect(savedName, 'rently-ledger-2026-01-01-2026-12-31');
+    expect(_LedgerRepository.lastStartDate, DateTime(2026, 1, 1));
+    expect(_LedgerRepository.lastEndDate, DateTime(2026, 12, 31));
+  });
+
+  testWidgets('offers a multi-month PDF report period', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LandlordBillingScreen(
+            monthlyBillingRepository: _MonthlyBillingRepository(),
+            ledgerRepository: _LedgerRepository(),
+            settingsRepository: _BillingSettingsRepository(),
+            initialDate: DateTime(2026, 12),
+            savePdfAs: ({required name, required bytes}) async =>
+                '/Downloads/$name.pdf',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('billing-ledger-export-pdf')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('pdf-export-period')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Multiple months').last);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('pdf-export-start-month')), findsOneWidget);
+    expect(find.byKey(const Key('pdf-export-end-month')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('PDF period picker fits a phone-width screen', (tester) async {
+    tester.view.physicalSize = const Size(360, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LandlordBillingScreen(
+            monthlyBillingRepository: _MonthlyBillingRepository(),
+            ledgerRepository: _LedgerRepository(),
+            settingsRepository: _BillingSettingsRepository(),
+            initialDate: DateTime(2026, 12),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('billing-ledger-export-pdf')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Export PDF report'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('saves filtered ledger rows as CSV', (tester) async {
@@ -183,6 +279,9 @@ void main() {
 }
 
 class _LedgerRepository implements LandlordBillingLedgerRepository {
+  static DateTime? lastStartDate;
+  static DateTime? lastEndDate;
+
   _LedgerRepository({
     this.snapshot = const BillingLedgerSnapshot(
       leases: [],
@@ -199,7 +298,11 @@ class _LedgerRepository implements LandlordBillingLedgerRepository {
   Future<BillingLedgerSnapshot> load({
     required DateTime startDate,
     required DateTime endDate,
-  }) async => snapshot;
+  }) async {
+    lastStartDate = startDate;
+    lastEndDate = endDate;
+    return snapshot;
+  }
 
   @override
   Future<bool> sendReminder(String rentChargeId) async => true;
