@@ -3,6 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 import '../auth/auth_service.dart';
+import '../design_system/rently_brand_mark.dart';
 import '../design_system/rently_theme.dart';
 import '../models/property_address.dart';
 import '../services/property_service.dart';
@@ -1022,20 +1023,7 @@ class _LandlordDashboardScreenState extends State<LandlordDashboardScreen> {
             titleSpacing: 16,
             title: Row(
               children: [
-                Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    color: OfferentlyDashboardColors.primaryContainer,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  alignment: Alignment.center,
-                  child: const Icon(
-                    Icons.real_estate_agent_outlined,
-                    size: 23,
-                    color: OfferentlyDashboardColors.surface,
-                  ),
-                ),
+                const RentlyBrandMark(size: 40, borderRadius: 12),
                 const SizedBox(width: 9),
                 Expanded(
                   child: Column(

@@ -34,4 +34,29 @@ void main() {
     expect(find.text('Tenant'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('tenant invite switches onboarding to tenant-only setup', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: OnboardingScreen(onOnboarded: () {})),
+      ),
+    );
+    expect(find.text('I am a...'), findsOneWidget);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: OnboardingScreen(onOnboarded: () {}, isTenantInvite: true),
+        ),
+      ),
+    );
+
+    expect(
+      find.textContaining('Your account will be set up as a tenant.'),
+      findsOneWidget,
+    );
+    expect(find.text('I am a...'), findsNothing);
+  });
 }

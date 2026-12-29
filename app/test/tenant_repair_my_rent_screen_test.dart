@@ -155,6 +155,69 @@ void main() {
     expect(find.textContaining('UTR mismatch'), findsOneWidget);
     expect(find.text('September 2026'), findsNothing);
   });
+
+  testWidgets('settled history opens the detailed receipt screen', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: TenantMyRentScreen(
+          propertyName: 'Maple House',
+          unitLabel: 'Unit 4',
+          address: '',
+          joiningDate: '2026-01-01',
+          monthlyRentPaise: 2000000,
+          rentDueDay: 25,
+          landlordName: 'Morgan Landlord',
+          tenantName: 'Ada Tenant',
+          landlordPhone: '',
+          billingRepository: _FakeBillingRepository(
+            TenantRentBill(
+              id: 'charge-2026-12',
+              billingMonth: '2026-12',
+              lineItems: const [
+                BillingLineItem(type: 'rent', label: 'Rent', amount: 2000000),
+              ],
+              subtotal: 2000000,
+              lateFineTotal: 0,
+              adjustmentTotal: 0,
+              total: 2000000,
+              dueDate: '2026-12-25',
+              status: 'paid',
+            ),
+          ),
+          paymentHistoryRepository: _FakePaymentHistoryRepository([
+            TenantPaymentHistoryEntry(
+              paymentId: 'payment-verified',
+              rentChargeId: 'charge-2026-12',
+              billingMonth: '2026-12',
+              amountPaise: 2000000,
+              status: 'verified',
+              submittedAt: DateTime(2026, 12, 4),
+              paymentDate: '2026-12-04',
+              transactionRef: '123456789012',
+            ),
+          ]),
+          securityDeposit: null,
+          securityDepositError: null,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final receiptButton = find.byKey(const Key('tenant-rent-receipt-2026-12'));
+    await tester.ensureVisible(receiptButton);
+    await tester.tap(receiptButton);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Bill Receipt'), findsOneWidget);
+    expect(find.text('Ada Tenant'), findsOneWidget);
+    expect(find.text('123456789012'), findsOneWidget);
+  });
 }
 
 class _FakeBillingRepository implements TenantBillingRepository {

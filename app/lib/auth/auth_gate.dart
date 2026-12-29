@@ -145,7 +145,10 @@ class _AuthenticatedUserGateState extends State<_AuthenticatedUserGate> {
           );
         }
 
-        return OnboardingScreen(onOnboarded: widget.onOnboarded);
+        return OnboardingScreen(
+          onOnboarded: widget.onOnboarded,
+          isTenantInvite: widget.pendingJoinCode != null,
+        );
       },
     );
   }

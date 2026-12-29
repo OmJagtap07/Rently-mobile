@@ -99,6 +99,10 @@ class _RentlyAppState extends State<RentlyApp> {
     try {
       final initialLink = await _appLinks.getInitialLink();
       if (initialLink != null) _handleInviteLink(initialLink);
+      if (_pendingJoinCode == null) {
+        final latestLink = await _appLinks.getLatestLink();
+        if (latestLink != null) _handleInviteLink(latestLink);
+      }
     } on Exception catch (error, stackTrace) {
       debugPrint('Could not read the initial tenant invite link: $error');
       debugPrintStack(stackTrace: stackTrace);

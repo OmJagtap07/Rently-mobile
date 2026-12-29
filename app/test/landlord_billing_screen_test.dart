@@ -35,6 +35,133 @@ void main() {
     expect(find.text('Payment review is not configured.'), findsNothing);
   });
 
+  testWidgets('Bills tab shows the styled current bill and saved breakdown', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LandlordBillingScreen(
+            monthlyBillingRepository: _SampleMonthlyBillingRepository(),
+            ledgerRepository: _LedgerRepository(),
+            settingsRepository: _BillingSettingsRepository(),
+            initialDate: DateTime(2026, 12),
+            initialTabIndex: 1,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Billing'), findsOneWidget);
+    expect(find.text('December 2026'), findsOneWidget);
+    expect(
+      find.text('Each tenant has an individually configured monthly due day.'),
+      findsOneWidget,
+    );
+    expect(find.text('Tenant Asha'), findsOneWidget);
+    expect(find.text('Rent'), findsOneWidget);
+    expect(find.text('Electricity'), findsOneWidget);
+    expect(find.byKey(const Key('view-bill-lease-asha')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('View bill opens the redesigned bill details screen', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LandlordBillingScreen(
+            monthlyBillingRepository: _SampleMonthlyBillingRepository(),
+            ledgerRepository: _LedgerRepository(),
+            settingsRepository: _BillingSettingsRepository(),
+            initialDate: DateTime(2026, 12),
+            initialTabIndex: 1,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final viewBillButton = find.byKey(const Key('view-bill-lease-asha'));
+    await tester.ensureVisible(viewBillButton);
+    await tester.tap(viewBillButton);
+    await tester.pumpAndSettle();
+
+    expect(find.text('RENT BILL'), findsOneWidget);
+    expect(find.text('December 2026'), findsOneWidget);
+    expect(find.text('Tenant Asha'), findsOneWidget);
+    expect(find.text('Lake House'), findsOneWidget);
+    expect(find.text('Electricity'), findsOneWidget);
+  });
+
+  testWidgets('Deposits tab shows held totals without inventing settlements', (
+    tester,
+  ) async {
+    const lease = BillingLedgerLease(
+      id: 'lease-asha',
+      tenantId: 'tenant-asha',
+      propertyId: 'property-current',
+      unitId: 'unit-101',
+      tenantName: 'Asha',
+      propertyName: 'Lake House',
+      roomNumber: '101',
+      status: 'active',
+    );
+    final snapshot = BillingLedgerSnapshot(
+      leases: const [lease],
+      rentCharges: const [],
+      paymentAttempts: const [],
+      securityDeposits: const [
+        SecurityDepositSummary(
+          leaseId: 'lease-asha',
+          tenantId: 'tenant-asha',
+          landlordId: 'landlord',
+          propertyId: 'property-current',
+          unitId: 'unit-101',
+          amountRequiredPaise: 100000,
+          amountVerifiedPaise: 75000,
+          status: 'partially_received',
+          pendingAttemptId: null,
+          tenantName: 'Asha',
+          propertyName: 'Lake House',
+          roomNumber: '101',
+        ),
+      ],
+      depositAttempts: const [],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LandlordBillingScreen(
+            monthlyBillingRepository: _MonthlyBillingRepository(),
+            ledgerRepository: _LedgerRepository(snapshot: snapshot),
+            settingsRepository: _BillingSettingsRepository(),
+            initialDate: DateTime(2026, 12),
+            initialTabIndex: 2,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('billing-deposits-held')), findsOneWidget);
+    expect(find.text('₹750'), findsNWidgets(2));
+    expect(find.text('Refunded'), findsOneWidget);
+    expect(find.text('₹0'), findsNWidgets(2));
+    expect(find.text('Asha'), findsOneWidget);
+    expect(
+      find.textContaining('No deposit settlement amounts are inferred.'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('saves the PDF export instead of opening a share sheet', (
     tester,
   ) async {
@@ -333,6 +460,58 @@ class _MonthlyBillingRepository implements MonthlyBillingRepository {
   Stream<Map<String, RentChargeRecord>> watchChargesForMonth(
     String billingMonth,
   ) => Stream.value(const <String, RentChargeRecord>{});
+
+  @override
+  Future<String> saveDraft({
+    required BillingLease lease,
+    required String billingMonth,
+    required List<BillingLineItem> lineItems,
+    required Timestamp? expectedUpdatedAt,
+  }) async => 'charge-id';
+
+  @override
+  Future<FinalizedRentCharge> finalize(String rentChargeId) async =>
+      const FinalizedRentCharge(total: 0, dueDate: '2026-12-01');
+
+  @override
+  int calculateSubtotal(List<BillingLineItem> lineItems) =>
+      lineItems.fold(0, (total, item) => total + item.amount);
+}
+
+class _SampleMonthlyBillingRepository implements MonthlyBillingRepository {
+  static const _lease = BillingLease(
+    id: 'lease-asha',
+    tenantId: 'tenant-asha',
+    landlordId: 'landlord',
+    propertyId: 'property-current',
+    unitId: 'unit-101',
+    tenantName: 'Tenant Asha',
+    propertyName: 'Lake House',
+    roomNumber: '101',
+    currentBaseRent: 50000,
+    rentDueDay: 1,
+  );
+
+  static const _charge = RentChargeRecord(
+    id: 'lease-asha',
+    status: 'sent',
+    lineItems: [
+      BillingLineItem(type: 'rent', label: 'Rent', amount: 50000),
+      BillingLineItem(type: 'electricity', label: 'Electricity', amount: 30000),
+    ],
+    subtotal: 80000,
+    total: 80000,
+    dueDate: '2026-12-01',
+  );
+
+  @override
+  Stream<List<BillingLease>> watchLandlordLeases() =>
+      Stream.value(const [_lease]);
+
+  @override
+  Stream<Map<String, RentChargeRecord>> watchChargesForMonth(
+    String billingMonth,
+  ) => Stream.value(const {'lease-asha': _charge});
 
   @override
   Future<String> saveDraft({

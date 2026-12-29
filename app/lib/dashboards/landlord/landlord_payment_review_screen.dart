@@ -497,7 +497,8 @@ class _LandlordPaymentReviewScreenState
             Expanded(
               child: Text(
                 'Payment review queue',
-                style: Theme.of(context).textTheme.titleLarge,
+                style: Theme.of(context).textTheme.titleMedium
+                    ?.copyWith(fontWeight: FontWeight.w600),
               ),
             ),
             IconButton(
@@ -505,51 +506,76 @@ class _LandlordPaymentReviewScreenState
               tooltip: 'Refresh review queue',
               onPressed: _refreshQueue,
               icon: const Icon(Icons.refresh),
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints.tightFor(width: 40, height: 40),
+              padding: EdgeInsets.zero,
             ),
-          ],
-        ),
-        Align(
-          alignment: Alignment.centerRight,
-          child: TextButton.icon(
-            key: const Key('payment-review-list-toggle'),
-            onPressed: () => setState(() => _listMode = !_listMode),
-            icon: Icon(_listMode ? Icons.view_agenda_outlined : Icons.list),
-            label: Text(_listMode ? 'Review one at a time' : 'List view'),
-          ),
-        ),
-        Row(
-          children: [
-            const Icon(Icons.apartment_outlined, size: 18),
-            const SizedBox(width: 8),
-            Expanded(
-              child: DropdownButton<String?>(
-                key: const Key('payment-review-property-filter'),
-                value: _propertyFilter,
-                isExpanded: true,
-                hint: const Text('All properties'),
-                items: [
-                  const DropdownMenuItem<String?>(
-                    value: null,
-                    child: Text('All properties'),
-                  ),
-                  for (final propertyId in propertyIds)
-                    DropdownMenuItem<String?>(
-                      value: propertyId,
-                      child: Text(
-                        properties[propertyId]!,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                ],
-                onChanged: (value) => setState(() {
-                  _propertyFilter = value;
-                  _selectedItemId = null;
-                }),
+            TextButton.icon(
+              key: const Key('payment-review-list-toggle'),
+              onPressed: () => setState(() => _listMode = !_listMode),
+              icon: Icon(_listMode ? Icons.view_agenda_outlined : Icons.list),
+              label: Text(_listMode ? 'Card view' : 'List view'),
+              style: TextButton.styleFrom(
+                backgroundColor: Theme.of(context)
+                    .colorScheme
+                    .surfaceContainerLow,
+                shape: const StadiumBorder(),
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 40),
               ),
             ),
           ],
         ),
-        const Divider(height: 20),
+        Container(
+          margin: const EdgeInsets.only(top: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surface,
+            border: Border.all(
+              color: Theme.of(context).colorScheme.outlineVariant,
+            ),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                Icons.apartment_outlined,
+                size: 20,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: DropdownButton<String?>(
+                  key: const Key('payment-review-property-filter'),
+                  value: _propertyFilter,
+                  isExpanded: true,
+                  underline: const SizedBox.shrink(),
+                  hint: const Text('All properties'),
+                  items: [
+                    const DropdownMenuItem<String?>(
+                      value: null,
+                      child: Text('All properties'),
+                    ),
+                    for (final propertyId in propertyIds)
+                      DropdownMenuItem<String?>(
+                        value: propertyId,
+                        child: Text(
+                          properties[propertyId]!,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: (value) => setState(() {
+                    _propertyFilter = value;
+                    _selectedItemId = null;
+                  }),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
       ],
     );
   }
@@ -594,36 +620,62 @@ class _LandlordPaymentReviewScreenState
   }
 
   Widget _buildCaughtUp() {
-    return Center(
-      child: FutureBuilder<DateTime?>(
-        future: _lastReviewedAt,
-        builder: (context, snapshot) {
-          final lastReviewed = snapshot.data;
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.task_alt, size: 48, color: Colors.green),
-              const SizedBox(height: 12),
-              Text(
-                'All caught up',
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              const SizedBox(height: 6),
-              if (snapshot.hasError)
-                Text(_actionableError(snapshot.error!))
-              else if (snapshot.connectionState == ConnectionState.waiting)
-                const Text('Checking your latest review…')
-              else
-                Text(
-                  lastReviewed == null
-                      ? 'No previous review recorded.'
-                      : 'Last review: ${_submittedLabel(lastReviewed)}',
-                  textAlign: TextAlign.center,
+    return FutureBuilder<DateTime?>(
+      future: _lastReviewedAt,
+      builder: (context, snapshot) {
+        final lastReviewed = snapshot.data;
+        return Center(
+          child: Card(
+            margin: const EdgeInsets.symmetric(vertical: 16),
+            child: SizedBox(
+              width: double.infinity,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 36,
                 ),
-            ],
-          );
-        },
-      ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 76,
+                      height: 76,
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.secondaryContainer,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.task_alt,
+                        size: 42,
+                        color: Theme.of(context).colorScheme.secondary,
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    Text(
+                      'All caught up',
+                      style: Theme.of(context).textTheme.headlineSmall
+                          ?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 8),
+                    if (snapshot.hasError)
+                      Text(_actionableError(snapshot.error!))
+                    else if (snapshot.connectionState ==
+                        ConnectionState.waiting)
+                      const Text('Checking your latest review…')
+                    else
+                      Text(
+                        lastReviewed == null
+                            ? 'No previous review recorded.'
+                            : 'Last review: ${_submittedLabel(lastReviewed)}',
+                        textAlign: TextAlign.center,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 

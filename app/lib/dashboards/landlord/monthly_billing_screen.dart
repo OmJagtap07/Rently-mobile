@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'landlord_bill_details_screen.dart';
 import '../../services/monthly_billing_repository.dart';
 import '../../services/property_service.dart';
 
@@ -149,27 +150,14 @@ class _MonthlyBillingScreenState extends State<MonthlyBillingScreen> {
     }
   }
 
-  void _showBillDetails(RentChargeRecord charge) {
-    showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(
-          charge.status == 'draft'
-              ? 'Draft bill'
-              : charge.status == 'paid'
-              ? 'Settled bill'
-              : 'Sent bill',
+  void _showBillDetails(BillingLease lease, RentChargeRecord charge) {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => LandlordBillDetailsScreen(
+          lease: lease,
+          charge: charge,
+          billingMonth: _billingMonth,
         ),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: _ChargeBreakdown(charge: charge),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Close'),
-          ),
-        ],
       ),
     );
   }
@@ -200,46 +188,119 @@ class _MonthlyBillingScreenState extends State<MonthlyBillingScreen> {
 
     return Card(
       key: Key('billing-lease-${lease.id}'),
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
       child: Padding(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
-                const Icon(Icons.person_outline),
-                const SizedBox(width: 8),
+                CircleAvatar(
+                  backgroundColor: Theme.of(context)
+                      .colorScheme
+                      .surfaceContainerLow,
+                  foregroundColor: Theme.of(context).colorScheme.primary,
+                  child: const Icon(Icons.person_outline),
+                ),
+                const SizedBox(width: 12),
                 Expanded(
-                  child: Text(
-                    lease.tenantName,
-                    style: Theme.of(context).textTheme.titleMedium
-                        ?.copyWith(fontWeight: FontWeight.bold),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        lease.tenantName,
+                        style: Theme.of(context).textTheme.titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w600),
+                      ),
+                      Text(
+                        '${lease.propertyName} · Room ${lease.roomNumber}',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                Chip(
-                  label: Text(statusLabel),
-                  labelStyle: TextStyle(
-                    color: statusColor.shade800,
-                    fontSize: 12,
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
                   ),
-                  backgroundColor: statusColor.shade50,
+                  decoration: BoxDecoration(
+                    color: statusColor.shade100,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    statusLabel,
+                    style: TextStyle(
+                      color: statusColor.shade800,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                 ),
               ],
             ),
-            Text('${lease.propertyName} · Room ${lease.roomNumber}'),
-            const SizedBox(height: 4),
-            Text('Current rent: ${formatPaise(lease.currentBaseRent)} / month'),
+            const SizedBox(height: 16),
+            Text(
+              'Current rent: ${formatPaise(lease.currentBaseRent)} / month',
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
             if (charge != null) ...[
-              const Divider(height: 20),
-              _ChargeBreakdown(
-                charge: charge,
-                dueDateOverride: hasDraft
-                    ? rentDueDateForBillingMonth(
-                        _billingMonth,
-                        lease.rentDueDay,
-                      )
-                    : null,
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Column(
+                  children: [
+                    for (final item in charge.lineItems)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Row(
+                          children: [
+                            Expanded(child: Text(item.label)),
+                            Text(formatPaise(item.amount)),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  const Expanded(child: Text('Subtotal')),
+                  Text(formatPaise(charge.subtotal)),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Total',
+                      style: Theme.of(context).textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  Text(
+                    formatPaise(charge.total),
+                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                      color: Theme.of(context).colorScheme.primary,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Due date: ${hasDraft ? rentDueDateForBillingMonth(_billingMonth, lease.rentDueDay) : charge.dueDate}',
+                style: Theme.of(context).textTheme.labelMedium,
               ),
             ],
             const SizedBox(height: 10),
@@ -257,13 +318,19 @@ class _MonthlyBillingScreenState extends State<MonthlyBillingScreen> {
                     label: Text(
                       charge == null ? 'Prepare draft' : 'Edit draft',
                     ),
+                    style: OutlinedButton.styleFrom(
+                      shape: const StadiumBorder(),
+                    ),
                   )
                 else if (charge != null)
                   OutlinedButton.icon(
                     key: Key('view-bill-${lease.id}'),
-                    onPressed: () => _showBillDetails(charge),
+                    onPressed: () => _showBillDetails(lease, charge),
                     icon: const Icon(Icons.receipt_long_outlined),
                     label: const Text('View bill'),
+                    style: OutlinedButton.styleFrom(
+                      shape: const StadiumBorder(),
+                    ),
                   ),
                 if (leaseActive && hasDraft && charge != null)
                   ElevatedButton.icon(
@@ -271,13 +338,19 @@ class _MonthlyBillingScreenState extends State<MonthlyBillingScreen> {
                     onPressed: () => _finalize(charge),
                     icon: const Icon(Icons.lock_outline),
                     label: const Text('Send bill'),
+                    style: ElevatedButton.styleFrom(
+                      shape: const StadiumBorder(),
+                    ),
                   ),
               ],
             ),
             if (finalized)
-              const Text(
-                'Sent bills are read-only. Use an adjustment for corrections.',
-                style: TextStyle(fontSize: 12, color: Colors.black54),
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text(
+                  'Sent bills are read-only. Use an adjustment for corrections.',
+                  style: TextStyle(fontSize: 12, color: Colors.black54),
+                ),
               ),
             if (!leaseActive && hasDraft)
               const Text(
@@ -341,60 +414,91 @@ class _MonthlyBillingScreenState extends State<MonthlyBillingScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-          child: Row(
-            children: [
-              IconButton(
-                tooltip: 'Previous billing month',
-                onPressed: () => _changeMonth(-1),
-                icon: const Icon(Icons.chevron_left),
-              ),
-              Expanded(
-                child: TextButton.icon(
-                  onPressed: _selectMonth,
-                  icon: const Icon(Icons.calendar_month),
-                  label: Text(
-                    _monthLabel,
-                    key: const Key('selected-billing-month'),
-                    style: Theme.of(context).textTheme.titleMedium,
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          child: Container(
+            height: 52,
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surface,
+              border: Border.all(color: theme.colorScheme.outlineVariant),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Row(
+              children: [
+                IconButton(
+                  tooltip: 'Previous billing month',
+                  onPressed: () => _changeMonth(-1),
+                  icon: const Icon(Icons.chevron_left),
+                ),
+                Expanded(
+                  child: TextButton.icon(
+                    onPressed: _selectMonth,
+                    icon: const Icon(Icons.calendar_month),
+                    label: Text(
+                      _monthLabel,
+                      key: const Key('selected-billing-month'),
+                      style: theme.textTheme.titleMedium,
+                    ),
                   ),
                 ),
-              ),
-              IconButton(
-                tooltip: 'Next billing month',
-                onPressed: () => _changeMonth(1),
-                icon: const Icon(Icons.chevron_right),
-              ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: SegmentedButton<String>(
-              key: const Key('billing-bill-stage-filter'),
-              segments: const [
-                ButtonSegment(value: 'all', label: Text('All')),
-                ButtonSegment(value: 'draft', label: Text('Draft')),
-                ButtonSegment(value: 'sent', label: Text('Sent')),
-                ButtonSegment(value: 'settled', label: Text('Settled')),
+                IconButton(
+                  tooltip: 'Next billing month',
+                  onPressed: () => _changeMonth(1),
+                  icon: const Icon(Icons.chevron_right),
+                ),
               ],
-              selected: {_billStageFilter},
-              onSelectionChanged: (selection) {
-                if (selection.isEmpty) return;
-                setState(() => _billStageFilter = selection.first);
-              },
             ),
           ),
         ),
-        const Text(
-          'Each tenant has an individually configured monthly due day.',
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: Container(
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(28),
+            ),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: SegmentedButton<String>(
+                key: const Key('billing-bill-stage-filter'),
+                showSelectedIcon: false,
+                style: SegmentedButton.styleFrom(
+                  selectedBackgroundColor: theme.colorScheme.primary,
+                  selectedForegroundColor: theme.colorScheme.onPrimary,
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                ),
+                segments: const [
+                  ButtonSegment(value: 'all', label: Text('All')),
+                  ButtonSegment(value: 'draft', label: Text('Draft')),
+                  ButtonSegment(value: 'sent', label: Text('Sent')),
+                  ButtonSegment(value: 'settled', label: Text('Settled')),
+                ],
+                selected: {_billStageFilter},
+                onSelectionChanged: (selection) {
+                  if (selection.isEmpty) return;
+                  setState(() => _billStageFilter = selection.first);
+                },
+              ),
+            ),
+          ),
         ),
-        const Divider(),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              'Each tenant has an individually configured monthly due day.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ),
         Expanded(
           child: StreamBuilder<List<BillingLease>>(
             stream: _activeLeases,
@@ -417,49 +521,6 @@ class _MonthlyBillingScreenState extends State<MonthlyBillingScreen> {
             },
           ),
         ),
-      ],
-    );
-  }
-}
-
-class _ChargeBreakdown extends StatelessWidget {
-  const _ChargeBreakdown({required this.charge, this.dueDateOverride});
-
-  final RentChargeRecord charge;
-  final String? dueDateOverride;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        for (final item in charge.lineItems)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 2),
-            child: Row(
-              children: [
-                Expanded(child: Text(item.label)),
-                Text(formatPaise(item.amount)),
-              ],
-            ),
-          ),
-        const Divider(height: 16),
-        Row(
-          children: [
-            const Expanded(child: Text('Subtotal')),
-            Text(formatPaise(charge.subtotal)),
-          ],
-        ),
-        Row(
-          children: [
-            const Expanded(child: Text('Total')),
-            Text(
-              formatPaise(charge.total),
-              style: const TextStyle(fontWeight: FontWeight.bold),
-            ),
-          ],
-        ),
-        Text('Due date: ${dueDateOverride ?? charge.dueDate}'),
       ],
     );
   }
