@@ -4,10 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  testWidgets('prefills a join code received from an app invite link', (
+  testWidgets('opens the application for a valid invite link automatically', (
     tester,
   ) async {
     String? appliedCode;
+    String? resolvedCode;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -15,7 +16,14 @@ void main() {
             child: TenantJoinPropertyScreen(
               initialJoinCode: 'abcd2345',
               onInitialJoinCodeApplied: (code) => appliedCode = code,
-              resolveProperty: (_) async => const {},
+              resolveProperty: (code) async {
+                resolvedCode = code;
+                return {
+                  'propertyId': 'property-invite',
+                  'name': 'Invite Property',
+                  'address': 'Bengaluru',
+                };
+              },
               submitApplication: (_, _) async => 'unused',
             ),
           ),
@@ -24,14 +32,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(
-      tester
-          .widget<TextField>(find.byKey(const Key('tenant-property-code')))
-          .controller
-          ?.text,
-      'ABCD2345',
-    );
+    expect(resolvedCode, 'ABCD2345');
     expect(appliedCode, 'ABCD2345');
+    expect(find.text('Apply for Rent'), findsOneWidget);
+    expect(find.text('Invite Property'), findsOneWidget);
   });
 
   testWidgets('resolves a code and opens the live property application', (
@@ -73,6 +77,53 @@ void main() {
       find.text('Unit and rent details are confirmed after landlord review.'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('keeps an invite pending when lookup fails and allows retry', (
+    tester,
+  ) async {
+    var shouldFail = true;
+    String? consumedCode;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: TenantJoinPropertyScreen(
+              initialJoinCode: 'ABCD2345',
+              onInitialJoinCodeApplied: (code) => consumedCode = code,
+              resolveProperty: (_) async {
+                if (shouldFail) {
+                  shouldFail = false;
+                  throw StateError('Could not verify invite yet.');
+                }
+                return {
+                  'propertyId': 'property-retry',
+                  'name': 'Retry Property',
+                };
+              },
+              submitApplication: (_, _) async => 'unused',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Could not verify invite yet.'), findsOneWidget);
+    expect(consumedCode, isNull);
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('tenant-property-code')))
+          .controller
+          ?.text,
+      'ABCD2345',
+    );
+
+    await tester.tap(find.byKey(const Key('tenant-continue-to-application')));
+    await tester.pumpAndSettle();
+
+    expect(consumedCode, 'ABCD2345');
+    expect(find.text('Apply for Rent'), findsOneWidget);
   });
 
   testWidgets('submits the entered tenant application details', (tester) async {

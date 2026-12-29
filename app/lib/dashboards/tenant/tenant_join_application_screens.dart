@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -39,6 +41,7 @@ class TenantJoinPropertyScreen extends StatefulWidget {
 
 class _TenantJoinPropertyScreenState extends State<TenantJoinPropertyScreen> {
   final _codeController = TextEditingController();
+  String? _autoOpenedInviteCode;
   String? _errorText;
   bool _isResolving = false;
 
@@ -60,11 +63,11 @@ class _TenantJoinPropertyScreenState extends State<TenantJoinPropertyScreen> {
     final code = widget.initialJoinCode?.trim().toUpperCase();
     if (code == null || !isValidTenantJoinCode(code)) return;
     _codeController.text = code;
-    final onApplied = widget.onInitialJoinCodeApplied;
-    if (onApplied == null) return;
+    if (_autoOpenedInviteCode == code) return;
+    _autoOpenedInviteCode = code;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && widget.initialJoinCode?.trim().toUpperCase() == code) {
-        onApplied(code);
+        unawaited(_continueToApplication());
       }
     });
   }
@@ -76,6 +79,7 @@ class _TenantJoinPropertyScreenState extends State<TenantJoinPropertyScreen> {
   }
 
   Future<void> _continueToApplication() async {
+    if (_isResolving) return;
     final code = _codeController.text.trim().toUpperCase();
     if (code.isEmpty) {
       setState(
@@ -122,7 +126,7 @@ class _TenantJoinPropertyScreenState extends State<TenantJoinPropertyScreen> {
     }
 
     setState(() => _isResolving = false);
-    final submitted = await Navigator.of(context).push<bool>(
+    final applicationRoute = Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(
         builder: (_) => TenantRentApplicationScreen(
           property: property,
@@ -132,6 +136,10 @@ class _TenantJoinPropertyScreenState extends State<TenantJoinPropertyScreen> {
         ),
       ),
     );
+    if (_autoOpenedInviteCode != null) {
+      widget.onInitialJoinCodeApplied?.call(_autoOpenedInviteCode!);
+    }
+    final submitted = await applicationRoute;
 
     if (!mounted) return;
     if (submitted == true) {

@@ -13,6 +13,7 @@ class TenantPaymentHistoryEntry {
     required this.submittedAt,
     required this.transactionRef,
     this.paymentDate = '',
+    this.method,
     this.reviewedAt,
     this.rejectionReason,
     this.rejectionExplanation,
@@ -29,6 +30,7 @@ class TenantPaymentHistoryEntry {
   final String status;
   final DateTime submittedAt;
   final String paymentDate;
+  final String? method;
   final DateTime? reviewedAt;
   final String transactionRef;
   final String? rejectionReason;
@@ -61,6 +63,7 @@ class TenantPaymentHistoryEntry {
     final reviewedAt = payment['reviewedAt'];
     final transactionRef = requiredString(payment, 'transactionRef');
     final paymentDate = payment['paymentDate'];
+    final method = _optionalString(payment, 'method');
     final note = payment['note'];
     final screenshotAmountPaise = payment['screenshotAmountPaise'];
     final amountMismatch = payment['amountMismatch'] ?? false;
@@ -108,6 +111,7 @@ class TenantPaymentHistoryEntry {
       paymentDate: paymentDate is String
           ? paymentDate
           : _formatDate(submittedAt.toDate()),
+      method: method,
       reviewedAt: (reviewedAt as Timestamp?)?.toDate(),
       transactionRef: transactionRef,
       note: note as String?,

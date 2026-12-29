@@ -15,6 +15,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "719467352463-37g4ng6d8l14tbqhp6kg7jrsb9mp16me.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.omjagtap.rently",
+            "certificate_hash": "f1ae359e61ae8a259757b87c48229277f6fd467e"
+          }
+        },
+        {
           "client_id": "719467352463-a283kaq753jo02gup4v9qekld732cp0g.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {

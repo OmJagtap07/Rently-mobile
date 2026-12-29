@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../auth/auth_service.dart';
 import '../design_system/rently_components.dart';
 import '../design_system/rently_currency.dart';
+import '../design_system/rently_brand_mark.dart';
 
 import '../models/property_address.dart';
 import '../services/landlord_payment_profile_repository.dart';
@@ -757,6 +758,7 @@ class _TenantDashboardScreenState extends State<TenantDashboardScreen> {
                   monthlyRentPaise: details.monthlyRentPaise,
                   rentDueDay: details.rentDueDay,
                   landlordName: details.landlordName,
+                  tenantName: details.tenantName,
                   landlordPhone: phone,
                   landlordContactError: contactError,
                   securityDeposit: details.securityDeposit,
@@ -819,6 +821,13 @@ class _TenantDashboardScreenState extends State<TenantDashboardScreen> {
     }
     final landlordNameValue =
         lease['landlordName'] ?? property?['landlordName'];
+    final profileName = userSnapshot.data()?['fullName'];
+    final authUser = FirebaseAuth.instance.currentUser;
+    final tenantName = profileName is String && profileName.trim().isNotEmpty
+        ? profileName.trim()
+        : authUser?.displayName?.trim().isNotEmpty == true
+        ? authUser!.displayName!.trim()
+        : authUser?.email ?? '';
     SecurityDepositSummary? deposit;
     String? depositError;
     try {
@@ -840,6 +849,7 @@ class _TenantDashboardScreenState extends State<TenantDashboardScreen> {
           landlordNameValue is String && landlordNameValue.trim().isNotEmpty
           ? landlordNameValue.trim()
           : 'Your landlord',
+      tenantName: tenantName,
       securityDeposit: deposit,
       securityDepositError: depositError,
     );
@@ -1028,20 +1038,7 @@ class _TenantDashboardScreenState extends State<TenantDashboardScreen> {
         titleSpacing: 16,
         title: Row(
           children: [
-            Container(
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
-                color: OfferentlyDashboardColors.primaryContainer,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              alignment: Alignment.center,
-              child: const Icon(
-                Icons.real_estate_agent_outlined,
-                size: 22,
-                color: OfferentlyDashboardColors.surface,
-              ),
-            ),
+            const RentlyBrandMark(size: 34, borderRadius: 10),
             const SizedBox(width: 9),
             Text(
               'Rently',
@@ -1148,6 +1145,7 @@ class _TenantLeaseScreenDetails {
     required this.monthlyRentPaise,
     required this.rentDueDay,
     required this.landlordName,
+    required this.tenantName,
     required this.securityDeposit,
     required this.securityDepositError,
   });
@@ -1160,6 +1158,7 @@ class _TenantLeaseScreenDetails {
   final int? monthlyRentPaise;
   final int? rentDueDay;
   final String landlordName;
+  final String tenantName;
   final SecurityDepositSummary? securityDeposit;
   final String? securityDepositError;
 }

@@ -6,9 +6,14 @@ import 'auth_layout.dart';
 import 'auth_service.dart';
 
 class OnboardingScreen extends StatefulWidget {
-  const OnboardingScreen({super.key, required this.onOnboarded});
+  const OnboardingScreen({
+    super.key,
+    required this.onOnboarded,
+    this.isTenantInvite = false,
+  });
 
   final VoidCallback onOnboarded;
+  final bool isTenantInvite;
 
   @override
   State<OnboardingScreen> createState() => _OnboardingScreenState();
@@ -18,9 +23,23 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   final _formKey = GlobalKey<FormState>();
   final _fullNameCtrl = TextEditingController();
   final _phoneCtrl = TextEditingController();
-  final _authService = AuthService();
+  late final _authService = AuthService();
   String _role = 'landlord';
   bool _isLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.isTenantInvite) _role = 'tenant';
+  }
+
+  @override
+  void didUpdateWidget(covariant OnboardingScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.isTenantInvite && widget.isTenantInvite) {
+      _role = 'tenant';
+    }
+  }
 
   @override
   void dispose() {
@@ -180,13 +199,30 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               ),
             ),
             const SizedBox(height: 20),
-            _OnboardingCard(
-              child: OnboardingRoleSelector(
-                role: _role,
-                enabled: !_isLoading,
-                onChanged: (role) => setState(() => _role = role),
+            if (widget.isTenantInvite)
+              _OnboardingCard(
+                child: Row(
+                  children: [
+                    Icon(Icons.key_rounded, color: theme.colorScheme.primary),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        'You are joining through a property invite. '
+                        'Your account will be set up as a tenant.',
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              _OnboardingCard(
+                child: OnboardingRoleSelector(
+                  role: _role,
+                  enabled: !_isLoading,
+                  onChanged: (role) => setState(() => _role = role),
+                ),
               ),
-            ),
             const SizedBox(height: 20),
             _OnboardingCard(
               child: Column(

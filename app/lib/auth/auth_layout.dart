@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../design_system/rently_brand_mark.dart';
 import '../design_system/rently_theme.dart';
 
 class AuthLayout extends StatelessWidget {
@@ -78,19 +79,7 @@ class AuthBrandHeader extends StatelessWidget {
           ),
           const SizedBox(width: 8),
         ],
-        Container(
-          width: 38,
-          height: 38,
-          decoration: BoxDecoration(
-            color: colors.primary,
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Icon(
-            Icons.apartment_rounded,
-            size: 22,
-            color: colors.onPrimary,
-          ),
-        ),
+        const RentlyBrandMark(size: 38, borderRadius: 10),
         const SizedBox(width: 10),
         Text(
           'Rently',

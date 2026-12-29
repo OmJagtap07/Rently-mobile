@@ -7,6 +7,7 @@ import 'package:pdf/pdf.dart' as pdf;
 import 'package:pdf/widgets.dart' as pw;
 
 import '../../design_system/rently_currency.dart';
+import '../../design_system/rently_theme.dart';
 import '../../services/billing_cycle_settings_repository.dart';
 import '../../services/landlord_billing_ledger_repository.dart';
 import '../../services/landlord_payment_review_repository.dart';
@@ -672,40 +673,70 @@ class _LandlordBillingScreenState extends State<LandlordBillingScreen>
   Widget _periodControls() {
     return Row(
       children: [
-        if (_customRange == null)
-          IconButton(
-            tooltip: 'Previous month',
-            onPressed: () => _changeMonth(-1),
-            icon: const Icon(Icons.chevron_left),
-          ),
         Expanded(
-          child: TextButton.icon(
-            key: const Key('billing-ledger-period-picker'),
-            onPressed: _showPeriodPicker,
-            icon: const Icon(Icons.calendar_month),
-            label: Text(_periodLabel, maxLines: 1),
+          child: Container(
+            height: 48,
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.surface,
+              border: Border.all(
+                color: Theme.of(context).colorScheme.outlineVariant,
+              ),
+              borderRadius: BorderRadius.circular(28),
+            ),
+            child: Row(
+              children: [
+                if (_customRange == null)
+                  IconButton(
+                    tooltip: 'Previous month',
+                    onPressed: () => _changeMonth(-1),
+                    icon: const Icon(Icons.chevron_left),
+                  ),
+                Expanded(
+                  child: TextButton.icon(
+                    key: const Key('billing-ledger-period-picker'),
+                    onPressed: _showPeriodPicker,
+                    icon: const Icon(Icons.calendar_month),
+                    label: Text(_periodLabel, maxLines: 1),
+                  ),
+                ),
+                if (_customRange == null)
+                  IconButton(
+                    tooltip: 'Next month',
+                    onPressed: () => _changeMonth(1),
+                    icon: const Icon(Icons.chevron_right),
+                  )
+                else
+                  IconButton(
+                    tooltip: 'Clear date range',
+                    onPressed: () {
+                      setState(() {
+                        _customRange = null;
+                        _snapshotFuture = _ledgerRepository.load(
+                          startDate: _periodStart,
+                          endDate: _periodEnd,
+                        );
+                      });
+                    },
+                    icon: const Icon(Icons.close),
+                  ),
+              ],
+            ),
           ),
         ),
-        if (_customRange == null)
-          IconButton(
-            tooltip: 'Next month',
-            onPressed: () => _changeMonth(1),
-            icon: const Icon(Icons.chevron_right),
-          )
-        else
-          IconButton(
-            tooltip: 'Clear date range',
-            onPressed: () {
-              setState(() {
-                _customRange = null;
-                _snapshotFuture = _ledgerRepository.load(
-                  startDate: _periodStart,
-                  endDate: _periodEnd,
-                );
-              });
-            },
-            icon: const Icon(Icons.close),
+        const SizedBox(width: 8),
+        OutlinedButton.icon(
+          key: const Key('billing-ledger-toggle-filters'),
+          onPressed: () => setState(() => _filtersExpanded = !_filtersExpanded),
+          icon: const Icon(Icons.tune, size: 18),
+          label: Text(
+            _activeFilterCount == 0 ? 'Filters' : 'Filters $_activeFilterCount',
           ),
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(0, 48),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            shape: const StadiumBorder(),
+          ),
+        ),
       ],
     );
   }
@@ -811,35 +842,19 @@ class _LandlordBillingScreenState extends State<LandlordBillingScreen>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton.icon(
-                key: const Key('billing-ledger-toggle-filters'),
-                onPressed: () =>
-                    setState(() => _filtersExpanded = !_filtersExpanded),
-                icon: const Icon(Icons.tune, size: 18),
-                label: Text(
-                  _activeFilterCount == 0
-                      ? 'Filters'
-                      : 'Filters ($_activeFilterCount)',
-                ),
-              ),
+        if (_activeFilterCount > 0)
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              key: const Key('billing-ledger-clear-filters'),
+              onPressed: () => setState(() {
+                _resetInvalidFilters();
+                _typeFilter = _allLedgerFilter;
+                _statusFilter = _allLedgerFilter;
+              }),
+              child: const Text('Clear filters'),
             ),
-            if (_activeFilterCount > 0) ...[
-              const SizedBox(width: 8),
-              TextButton(
-                key: const Key('billing-ledger-clear-filters'),
-                onPressed: () => setState(() {
-                  _resetInvalidFilters();
-                  _typeFilter = _allLedgerFilter;
-                  _statusFilter = _allLedgerFilter;
-                }),
-                child: const Text('Clear'),
-              ),
-            ],
-          ],
-        ),
+          ),
         AnimatedSize(
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeInOut,
@@ -848,7 +863,7 @@ class _LandlordBillingScreenState extends State<LandlordBillingScreen>
               ? Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 220),
+                    constraints: const BoxConstraints(maxHeight: 120),
                     child: SingleChildScrollView(child: _filters(snapshot)),
                   ),
                 )
@@ -915,59 +930,26 @@ class _LandlordBillingScreenState extends State<LandlordBillingScreen>
   }
 
   Widget _summaryCards(Map<String, int> summary) {
-    final items = [
-      ('Expected', summary['expected']!, Icons.receipt_long_outlined),
-      ('Collected', summary['collected']!, Icons.check_circle_outline),
-      ('Pending review', summary['review']!, Icons.hourglass_bottom),
-      ('Overdue', summary['overdue']!, Icons.warning_amber_outlined),
-    ];
-    return SizedBox(
-      height: 94,
-      child: ListView.separated(
-        key: const Key('billing-ledger-summary-cards'),
-        scrollDirection: Axis.horizontal,
-        itemCount: items.length,
-        separatorBuilder: (context, index) => const SizedBox(width: 8),
-        itemBuilder: (context, index) {
-          final item = items[index];
-          return SizedBox(
-            width: 156,
-            child: Card(
-              margin: EdgeInsets.zero,
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(item.$3, size: 18),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            item.$1,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.labelLarge,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      formatIndianRupeesFromPaise(item.$2),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        },
-      ),
+    return Row(
+      key: const Key('billing-ledger-summary-cards'),
+      children: [
+        Expanded(
+          child: _LedgerMetric(
+            label: 'Expected',
+            amountPaise: summary['expected']!,
+            icon: Icons.receipt_long_outlined,
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: _LedgerMetric(
+            label: 'Collected',
+            amountPaise: summary['collected']!,
+            icon: Icons.check_circle_outline,
+            emphasized: true,
+          ),
+        ),
+      ],
     );
   }
 
@@ -1020,7 +1002,10 @@ class _LandlordBillingScreenState extends State<LandlordBillingScreen>
     final summary = _summary(rows);
     return Column(
       children: [
-        _periodControls(),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+          child: _periodControls(),
+        ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12),
           child: _filterControls(snapshot),
@@ -1031,27 +1016,39 @@ class _LandlordBillingScreenState extends State<LandlordBillingScreen>
           child: _summaryCards(summary),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
           child: Row(
             children: [
               Expanded(
                 child: Text(
-                  '${rows.length} ${rows.length == 1 ? 'record' : 'records'}',
+                  '${rows.length} ${rows.length == 1 ? 'record' : 'records'}'
+                  '  •  $_periodLabel',
                   key: const Key('billing-ledger-record-count'),
                   style: Theme.of(context).textTheme.labelMedium,
                 ),
               ),
-              IconButton(
+              OutlinedButton.icon(
                 key: const Key('billing-ledger-export-csv'),
-                tooltip: 'Download CSV',
                 onPressed: () => _exportCsv(snapshot),
-                icon: const Icon(Icons.table_view_outlined),
+                icon: const Icon(Icons.table_view_outlined, size: 17),
+                label: const Text('CSV'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 40),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  shape: const StadiumBorder(),
+                ),
               ),
-              IconButton(
+              const SizedBox(width: 6),
+              OutlinedButton.icon(
                 key: const Key('billing-ledger-export-pdf'),
-                tooltip: 'Download PDF',
                 onPressed: () => _exportPdf(),
-                icon: const Icon(Icons.picture_as_pdf_outlined),
+                icon: const Icon(Icons.picture_as_pdf_outlined, size: 17),
+                label: const Text('PDF'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 40),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  shape: const StadiumBorder(),
+                ),
               ),
               if (_tenantFilter != _allLedgerFilter)
                 PopupMenuButton<String>(
@@ -1106,32 +1103,50 @@ class _LandlordBillingScreenState extends State<LandlordBillingScreen>
     return ListView(
       padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
       children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
+        Row(
           children: [
             _DepositMetric(
               label: 'Held',
               amountPaise: heldPaise,
               key: const Key('billing-deposits-held'),
+              icon: Icons.lock_outline,
             ),
             const _DepositMetric(
               label: 'Refunded',
               amountPaise: 0,
               key: Key('billing-deposits-refunded'),
-            ),
-            const _DepositMetric(
-              label: 'Deducted',
-              amountPaise: 0,
-              key: Key('billing-deposits-deducted'),
+              icon: Icons.keyboard_return_outlined,
             ),
           ],
         ),
-        const Padding(
-          padding: EdgeInsets.symmetric(vertical: 10),
-          child: Text(
-            'Refunds and deductions will appear here when move-out '
-            'settlement is added. No deposit settlement amounts are inferred.',
+        Card(
+          key: const Key('billing-deposits-deducted'),
+          margin: const EdgeInsets.only(top: 8),
+          child: const ListTile(
+            title: Text('Deducted'),
+            subtitle: Text('Move-out & damage adjustments'),
+            trailing: Text('₹0'),
+          ),
+        ),
+        Container(
+          margin: const EdgeInsets.symmetric(vertical: 12),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(RentlyRadii.md),
+          ),
+          child: const Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.info_outline, color: RentlyPalette.evergreen),
+              SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Refunds and deductions will appear here when move-out '
+                  'settlement is added. No deposit settlement amounts are inferred.',
+                ),
+              ),
+            ],
           ),
         ),
         if (deposits.isEmpty)
@@ -1142,25 +1157,56 @@ class _LandlordBillingScreenState extends State<LandlordBillingScreen>
         for (final deposit in deposits)
           if (leasesById[deposit.leaseId] case final lease?)
             Card(
+              margin: const EdgeInsets.only(bottom: 10),
               child: ListTile(
-                leading: const Icon(Icons.savings_outlined),
+                leading: Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(RentlyRadii.sm),
+                  ),
+                  child: const Icon(Icons.savings_outlined),
+                ),
                 title: Text(lease.tenantName),
                 subtitle: Text(
-                  '${lease.propertyName} · ${lease.roomNumber} · '
-                  '${deposit.status}',
+                  '${lease.propertyName} · ${lease.roomNumber}\n'
+                  '${deposit.status == 'received' ? 'Received' : deposit.status}',
                 ),
-                trailing: Text(
-                  formatIndianRupeesFromPaise(deposit.amountVerifiedPaise),
+                isThreeLine: true,
+                trailing: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      formatIndianRupeesFromPaise(deposit.amountVerifiedPaise),
+                      style: Theme.of(context).textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 4),
+                    _StatusChip(
+                      status: deposit.status == 'received'
+                          ? 'settled'
+                          : 'unpaid',
+                    ),
+                  ],
                 ),
               ),
             ),
         if (attempts.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 16, bottom: 4),
-            child: Text(
-              'Installment history',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Installment history',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
+              Text(
+                '${attempts.length} ${attempts.length == 1 ? 'entry' : 'entries'}',
+                style: Theme.of(context).textTheme.labelMedium,
+              ),
+            ],
           ),
         for (final attempt in attempts.reversed)
           if (leasesById[attempt.leaseId] case final lease?)
@@ -1236,20 +1282,25 @@ class _LandlordBillingScreenState extends State<LandlordBillingScreen>
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
+          padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
           child: Row(
             children: [
               Expanded(
                 child: Text(
                   'Billing',
-                  style: Theme.of(context).textTheme.titleLarge,
+                  style: Theme.of(context).textTheme.headlineSmall
+                      ?.copyWith(fontWeight: FontWeight.w700),
                 ),
               ),
-              OutlinedButton.icon(
+              FilledButton.icon(
                 key: const Key('billing-create-bill'),
                 onPressed: () => _tabController.animateTo(1),
                 icon: const Icon(Icons.add),
                 label: const Text('Create bill'),
+                style: FilledButton.styleFrom(
+                  shape: const StadiumBorder(),
+                  backgroundColor: RentlyPalette.evergreenDeep,
+                ),
               ),
               IconButton(
                 key: const Key('billing-cycle-settings'),
@@ -1260,21 +1311,46 @@ class _LandlordBillingScreenState extends State<LandlordBillingScreen>
             ],
           ),
         ),
-        TabBar(
-          controller: _tabController,
-          tabs: const [
-            Tab(text: 'Ledger'),
-            Tab(text: 'Bills'),
-            Tab(text: 'Deposits'),
-            Tab(text: 'Reviews'),
-          ],
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+          child: Container(
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: TabBar(
+              controller: _tabController,
+              dividerColor: Colors.transparent,
+              indicatorSize: TabBarIndicatorSize.tab,
+              indicator: BoxDecoration(
+                color: Theme.of(context).colorScheme.surface,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              labelColor: Theme.of(context).colorScheme.primary,
+              unselectedLabelColor: Theme.of(context)
+                  .colorScheme
+                  .onSurfaceVariant,
+              labelStyle: Theme.of(context).textTheme.labelLarge
+                  ?.copyWith(fontWeight: FontWeight.w600),
+              tabs: const [
+                Tab(text: 'Ledger'),
+                Tab(text: 'Bills'),
+                Tab(text: 'Deposits'),
+                Tab(text: 'Reviews'),
+              ],
+            ),
+          ),
         ),
         Expanded(
           child: TabBarView(
             controller: _tabController,
             children: [
               _buildLedgerTab(),
-              MonthlyBillingScreen(repository: widget.monthlyBillingRepository),
+              MonthlyBillingScreen(
+                repository: widget.monthlyBillingRepository,
+                initialMonth: _selectedMonth,
+              ),
               FutureBuilder<BillingLedgerSnapshot>(
                 future: _snapshotFuture,
                 builder: (context, snapshot) {
@@ -1687,43 +1763,121 @@ class _LedgerRowCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final latestAttempt = row.paymentAttempts.isEmpty
         ? null
         : row.paymentAttempts.last;
-    final secondary = row.rentCharge == null
-        ? '${row.lease.propertyName} · ${row.lease.roomNumber} · '
-              '${row.date == null ? 'Current balance' : _dateLabel(row.date!)}'
-        : '${row.lease.propertyName} · ${row.lease.roomNumber} · '
-              '${row.rentCharge!.billingMonth} · due '
-              '${row.rentCharge!.dueDate}';
+    final secondary = [
+      row.lease.propertyName,
+      row.lease.roomNumber,
+      row.date == null ? 'Current balance' : _dateLabel(row.date!),
+    ].join(' · ');
     return Card(
       key: Key('billing-ledger-row-${row.id}'),
-      child: ListTile(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(RentlyRadii.md),
         onTap: onTap,
-        title: Text(row.lease.tenantName),
-        subtitle: Text(
-          '$secondary\n${row.typeLabel}'
-          '${latestAttempt?.transactionRef == null ? '' : ' · UTR ${latestAttempt!.transactionRef}'}',
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-        ),
-        isThreeLine: true,
-        trailing: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Text(formatIndianRupeesFromPaise(row.amountPaise)),
-            const SizedBox(height: 4),
-            _StatusChip(status: row.status),
-            if (onSendReminder != null)
-              IconButton(
-                key: Key('billing-reminder-${row.id}'),
-                tooltip: 'Send reminder',
-                visualDensity: VisualDensity.compact,
-                onPressed: onSendReminder,
-                icon: const Icon(Icons.notifications_active_outlined, size: 18),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          row.lease.tenantName,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          secondary,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: RentlyPalette.muted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        formatIndianRupeesFromPaise(row.amountPaise),
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      _StatusChip(status: row.status),
+                    ],
+                  ),
+                ],
               ),
-          ],
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  if (row.typeLabel.toLowerCase().contains('deposit'))
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.surfaceContainer,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        row.typeLabel,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: RentlyPalette.muted,
+                        ),
+                      ),
+                    )
+                  else
+                    Expanded(
+                      child: Text(
+                        row.rentCharge?.billingMonth ?? row.typeLabel,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: RentlyPalette.muted,
+                        ),
+                      ),
+                    ),
+                  if (latestAttempt?.transactionRef != null)
+                    Expanded(
+                      child: Text(
+                        'UTR ${latestAttempt!.transactionRef}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.end,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: RentlyPalette.muted,
+                        ),
+                      ),
+                    ),
+                  if (onSendReminder != null)
+                    IconButton(
+                      key: Key('billing-reminder-${row.id}'),
+                      tooltip: 'Send reminder',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: onSendReminder,
+                      icon: const Icon(
+                        Icons.notifications_active_outlined,
+                        size: 18,
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1759,28 +1913,124 @@ class _StatusChip extends StatelessWidget {
   }
 }
 
+class _LedgerMetric extends StatelessWidget {
+  const _LedgerMetric({
+    required this.label,
+    required this.amountPaise,
+    required this.icon,
+    this.emphasized = false,
+  });
+
+  final String label;
+  final int amountPaise;
+  final IconData icon;
+  final bool emphasized;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card(
+      color: theme.colorScheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(RentlyRadii.md),
+        side: BorderSide(
+          color: emphasized
+              ? theme.colorScheme.secondary.withValues(alpha: 0.3)
+              : theme.colorScheme.outlineVariant,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    label,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: RentlyPalette.muted,
+                    ),
+                  ),
+                ),
+                Icon(
+                  icon,
+                  size: 18,
+                  color: emphasized
+                      ? theme.colorScheme.secondary
+                      : RentlyPalette.muted,
+                ),
+              ],
+            ),
+            const SizedBox(height: 9),
+            FittedBox(
+              alignment: Alignment.centerLeft,
+              fit: BoxFit.scaleDown,
+              child: Text(
+                formatIndianRupeesFromPaise(amountPaise),
+                style: theme.textTheme.headlineSmall?.copyWith(
+                  color: emphasized
+                      ? theme.colorScheme.secondary
+                      : RentlyPalette.text,
+                  fontWeight: FontWeight.w700,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _DepositMetric extends StatelessWidget {
   const _DepositMetric({
     required this.label,
     required this.amountPaise,
+    required this.icon,
     super.key,
   });
 
   final String label;
   final int amountPaise;
+  final IconData icon;
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-    width: 164,
+  Widget build(BuildContext context) => Expanded(
     child: Card(
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(label),
-            const SizedBox(height: 6),
-            Text(formatIndianRupeesFromPaise(amountPaise)),
+            Text(
+              label,
+              style: Theme.of(context).textTheme.labelLarge
+                  ?.copyWith(color: RentlyPalette.muted),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: FittedBox(
+                    alignment: Alignment.centerLeft,
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      formatIndianRupeesFromPaise(amountPaise),
+                      style: Theme.of(context).textTheme.headlineSmall
+                          ?.copyWith(
+                            color: RentlyPalette.evergreenDeep,
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                    ),
+                  ),
+                ),
+                Icon(icon, size: 18, color: RentlyPalette.evergreen),
+              ],
+            ),
           ],
         ),
       ),
