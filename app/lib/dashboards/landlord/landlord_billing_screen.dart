@@ -416,7 +416,7 @@ class _LandlordBillingScreenState extends State<LandlordBillingScreen>
           content: Text(
             sent
                 ? 'Reminder sent to ${row.lease.tenantName}.'
-                : 'A reminder was sent less than 24 hours ago.',
+                : 'A reminder was sent less than 12 hours ago.',
           ),
         ),
       );
