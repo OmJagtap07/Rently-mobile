@@ -37,6 +37,10 @@ import {
   isValidBillingCycleSettings,
 } from "./billing_cycle";
 import {
+  createOverdueRentReminderNotificationId,
+  isRentReminderCooldownActive,
+} from "./rent_reminder.js";
+import {
   createCloudinaryGateway,
   createPaymentUploadHttpHandler,
   createPaymentUploadService,
@@ -2021,20 +2025,11 @@ export const sendRentReminder = onCall<SendRentReminderInput>(
         );
       }
 
-      const notificationId = `overdue_rent_reminder_${createHash("sha256")
-        .update(`${chargeRef.id}\0${today}`)
-        .digest("hex")}`;
+      const notificationId = createOverdueRentReminderNotificationId();
       const notificationRef = db.collection("notifications")
         .doc(notificationId);
       const deliveryRef = db.collection("notificationDeliveries")
         .doc(notificationId);
-      const [notificationSnapshot, deliverySnapshot] = await Promise.all([
-        transaction.get(notificationRef),
-        transaction.get(deliveryRef),
-      ]);
-      if (notificationSnapshot.exists && deliverySnapshot.exists) {
-        return {success: true, sent: true, alreadySentToday: true};
-      }
 
       const lastReminderAt = charge.lastReminderAt;
       if (lastReminderAt != null && !(lastReminderAt instanceof Timestamp)) {
@@ -2045,7 +2040,7 @@ export const sendRentReminder = onCall<SendRentReminderInput>(
       }
       if (
         lastReminderAt instanceof Timestamp &&
-        nowMillis - lastReminderAt.toMillis() < 24 * 60 * 60 * 1000
+        isRentReminderCooldownActive(lastReminderAt.toMillis(), nowMillis)
       ) {
         return {success: true, sent: false, alreadySentToday: false};
       }
@@ -2064,17 +2059,13 @@ export const sendRentReminder = onCall<SendRentReminderInput>(
         lastReminderAt: Timestamp.fromMillis(nowMillis),
         updatedAt: FieldValue.serverTimestamp(),
       });
-      if (!notificationSnapshot.exists) {
-        transaction.create(notificationRef, notification);
-      }
-      if (!deliverySnapshot.exists) {
-        transaction.create(deliveryRef, {
-          notificationId,
-          recipientId: charge.tenantId,
-          status: "pending",
-          createdAt: FieldValue.serverTimestamp(),
-        });
-      }
+      transaction.create(notificationRef, notification);
+      transaction.create(deliveryRef, {
+        notificationId,
+        recipientId: charge.tenantId,
+        status: "pending",
+        createdAt: FieldValue.serverTimestamp(),
+      });
       return {success: true, sent: true, alreadySentToday: false};
     });
   },
