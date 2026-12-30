@@ -10,6 +10,7 @@ class TenantRepairScreen extends StatelessWidget {
     required this.onWhatsApp,
     this.address,
     this.contactError,
+    this.embedded = false,
     super.key,
   });
 
@@ -21,13 +22,17 @@ class TenantRepairScreen extends StatelessWidget {
   final String? contactError;
   final VoidCallback onCall;
   final VoidCallback onWhatsApp;
+  final bool embedded;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final hasLandlordContact = phone.trim().isNotEmpty;
     return Scaffold(
-      appBar: AppBar(title: const Text('Repair')),
+      appBar: AppBar(
+        automaticallyImplyLeading: !embedded,
+        title: const Text('Repair'),
+      ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
         children: [

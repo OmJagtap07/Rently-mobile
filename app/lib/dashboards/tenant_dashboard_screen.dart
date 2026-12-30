@@ -17,7 +17,6 @@ import '../services/security_deposit_repository.dart';
 import '../services/tenant_billing_repository.dart';
 import '../services/tenant_payment_history_repository.dart';
 import 'offerently_dashboard_design.dart';
-import 'tenant/tenant_payment_history_screen.dart';
 import 'tenant/tenant_billing_screen.dart';
 import 'tenant/tenant_my_rent_screen.dart';
 import 'tenant/tenant_repair_screen.dart';
@@ -620,7 +619,7 @@ class _TenantDashboardScreenState extends State<TenantDashboardScreen> {
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
                 itemCount: requests.length,
-                separatorBuilder: (_, __) => const SizedBox(height: 8),
+                separatorBuilder: (_, _) => const SizedBox(height: 8),
                 itemBuilder: (context, index) {
                   final data = requests[index].data();
                   final propertyName = data['propertyName'] ?? 'Property';
@@ -710,6 +709,8 @@ class _TenantDashboardScreenState extends State<TenantDashboardScreen> {
     );
   }
 
+  Future<_TenantAreaViewData>? _tenantAreaFuture;
+
   Future<void> _refreshTenantData() async {
     setState(() {
       _watchTenantData();
@@ -719,63 +720,98 @@ class _TenantDashboardScreenState extends State<TenantDashboardScreen> {
       _leaseDetailsFuture = null;
       _cachedSecurityDepositLeaseId = null;
       _securityDepositStream = null;
+      _tenantAreaFuture = null;
     });
   }
 
-  Future<void> _openTenantArea({required bool repair}) async {
-    final selectedIndex = repair ? 2 : 1;
-    setState(() => _selectedDashboardNavIndex = selectedIndex);
+  Future<_TenantAreaViewData> _loadTenantAreaData() async {
+    final details = await _loadTenantLeaseScreenDetails();
+    var phone = '';
+    var contactError = '';
     try {
-      final details = await _loadTenantLeaseScreenDetails();
-      if (!mounted) return;
-      var phone = '';
-      var contactError = '';
-      try {
-        phone = await _landlordContactFutureFor(details.propertyId);
-      } on Exception catch (error) {
-        contactError = error.toString();
-      }
-      if (!mounted) return;
-      await Navigator.of(context).push<void>(
-        MaterialPageRoute<void>(
-          builder: (_) => repair
-              ? TenantRepairScreen(
-                  propertyName: details.propertyName,
-                  unitLabel: details.unitLabel,
-                  landlordName: details.landlordName,
-                  phone: phone,
-                  contactError: contactError,
-                  address: details.address,
-                  onCall: () => _launchLandlordContact(phone, whatsapp: false),
-                  onWhatsApp: () =>
-                      _launchLandlordContact(phone, whatsapp: true),
-                )
-              : TenantMyRentScreen(
-                  propertyName: details.propertyName,
-                  unitLabel: details.unitLabel,
-                  address: details.address,
-                  joiningDate: details.joiningDate,
-                  monthlyRentPaise: details.monthlyRentPaise,
-                  rentDueDay: details.rentDueDay,
-                  landlordName: details.landlordName,
-                  tenantName: details.tenantName,
-                  landlordPhone: phone,
-                  landlordContactError: contactError,
-                  securityDeposit: details.securityDeposit,
-                  securityDepositError: details.securityDepositError,
-                  billingRepository: _billingRepository,
-                  paymentHistoryRepository: _paymentHistoryRepository,
-                ),
-        ),
-      );
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not open this page: $error')),
-      );
-    } finally {
-      if (mounted) setState(() => _selectedDashboardNavIndex = 0);
+      phone = await _landlordContactFutureFor(details.propertyId);
+    } on Exception catch (error) {
+      contactError = error.toString();
     }
+    return _TenantAreaViewData(
+      details: details,
+      phone: phone,
+      contactError: contactError,
+    );
+  }
+
+  Widget _buildTenantAreaTab({required bool repair}) {
+    final title = repair ? 'Repair' : 'My Rent';
+    return FutureBuilder<_TenantAreaViewData>(
+      future: _tenantAreaFuture ??= _loadTenantAreaData(),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting &&
+            !snapshot.hasData) {
+          return Scaffold(
+            backgroundColor: OfferentlyDashboardColors.background,
+            appBar: AppBar(
+              automaticallyImplyLeading: false,
+              backgroundColor: OfferentlyDashboardColors.surfaceLow,
+              title: Text(title),
+            ),
+            body: RentlyLoadingState(
+              message: repair
+                  ? 'Loading repair details'
+                  : 'Loading rent details',
+            ),
+          );
+        }
+        if (snapshot.hasError) {
+          return Scaffold(
+            backgroundColor: OfferentlyDashboardColors.background,
+            appBar: AppBar(
+              automaticallyImplyLeading: false,
+              backgroundColor: OfferentlyDashboardColors.surfaceLow,
+              title: Text(title),
+            ),
+            body: RentlyErrorState(
+              message: 'Could not open this page: ${snapshot.error}',
+              onRetry: () => setState(() {
+                _tenantAreaFuture = _loadTenantAreaData();
+              }),
+            ),
+          );
+        }
+        final data = snapshot.data!;
+        final details = data.details;
+        return repair
+            ? TenantRepairScreen(
+                propertyName: details.propertyName,
+                unitLabel: details.unitLabel,
+                landlordName: details.landlordName,
+                phone: data.phone,
+                contactError: data.contactError,
+                address: details.address,
+                embedded: true,
+                onCall: () =>
+                    _launchLandlordContact(data.phone, whatsapp: false),
+                onWhatsApp: () =>
+                    _launchLandlordContact(data.phone, whatsapp: true),
+              )
+            : TenantMyRentScreen(
+                propertyName: details.propertyName,
+                unitLabel: details.unitLabel,
+                address: details.address,
+                joiningDate: details.joiningDate,
+                monthlyRentPaise: details.monthlyRentPaise,
+                rentDueDay: details.rentDueDay,
+                landlordName: details.landlordName,
+                tenantName: details.tenantName,
+                landlordPhone: data.phone,
+                landlordContactError: data.contactError,
+                securityDeposit: details.securityDeposit,
+                securityDepositError: details.securityDepositError,
+                billingRepository: _billingRepository,
+                paymentHistoryRepository: _paymentHistoryRepository,
+                embedded: true,
+              );
+      },
+    );
   }
 
   Future<_TenantLeaseScreenDetails> _loadTenantLeaseScreenDetails() async {
@@ -913,12 +949,9 @@ class _TenantDashboardScreenState extends State<TenantDashboardScreen> {
   }
 
   void _openPaymentHistory() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) =>
-            TenantPaymentHistoryScreen(repository: _paymentHistoryRepository),
-      ),
-    );
+    if (_selectedDashboardNavIndex != 1) {
+      setState(() => _selectedDashboardNavIndex = 1);
+    }
   }
 
   void _openSecurityDeposit(
@@ -938,79 +971,143 @@ class _TenantDashboardScreenState extends State<TenantDashboardScreen> {
     );
   }
 
-  void _showTenantProfile() {
+  Widget _buildHomeTab() {
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: FirebaseFirestore.instance
+          .collection('users')
+          .doc(_uid)
+          .snapshots(),
+      builder: (context, userSnap) {
+        if (userSnap.hasError) {
+          return RentlyErrorState(
+            message: 'Unable to load your account: ${userSnap.error}',
+            onRetry: () => setState(() {}),
+          );
+        }
+        if (userSnap.connectionState == ConnectionState.waiting) {
+          return const RentlyLoadingState(
+            message: 'Loading your tenant account',
+          );
+        }
+
+        final userData = userSnap.data?.data();
+        final leaseIdValue = userData?['activeLeaseId'];
+        final activeLeaseId = leaseIdValue is String ? leaseIdValue : null;
+
+        if (activeLeaseId != null && activeLeaseId.isNotEmpty) {
+          return _buildActiveTenancyCard(activeLeaseId, userData!);
+        }
+
+        return _buildNoTenancyView(userData ?? const <String, dynamic>{});
+      },
+    );
+  }
+
+  Widget _buildTenantProfileTab() {
     final user = FirebaseAuth.instance.currentUser;
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: OfferentlyDashboardColors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (sheetContext) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                user?.displayName ?? 'Tenant profile',
-                style: offerentlyDashboardTextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w700,
-                  color: OfferentlyDashboardColors.primary,
-                ),
-              ),
-              if (user?.email case final email?)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Text(
-                    email,
-                    style: offerentlyDashboardTextStyle(
-                      fontSize: 13,
-                      color: OfferentlyDashboardColors.muted,
-                    ),
-                  ),
-                ),
-              const SizedBox(height: 12),
-              ListTile(
-                leading: const Icon(
-                  Icons.receipt_long_outlined,
-                  color: OfferentlyDashboardColors.primary,
-                ),
-                title: Text(
-                  'Payment history',
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+      children: [
+        Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Profile',
                   style: offerentlyDashboardTextStyle(
-                    fontWeight: FontWeight.w600,
+                    fontSize: 22,
+                    fontWeight: FontWeight.w700,
                     color: OfferentlyDashboardColors.primary,
                   ),
                 ),
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  _openPaymentHistory();
-                },
-              ),
-              ListTile(
-                leading: const Icon(
-                  Icons.logout,
-                  color: OfferentlyDashboardColors.errorText,
-                ),
-                title: Text(
-                  'Sign out',
-                  style: offerentlyDashboardTextStyle(
-                    fontWeight: FontWeight.w600,
-                    color: OfferentlyDashboardColors.errorText,
+                const SizedBox(height: 14),
+                OfferentlyDashboardCard(
+                  child: Row(
+                    children: [
+                      const CircleAvatar(
+                        radius: 24,
+                        backgroundColor:
+                            OfferentlyDashboardColors.surfaceContainer,
+                        child: Icon(
+                          Icons.person_outline,
+                          color: OfferentlyDashboardColors.primary,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              user?.displayName ?? 'Tenant profile',
+                              style: offerentlyDashboardTextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                color: OfferentlyDashboardColors.primary,
+                              ),
+                            ),
+                            if (user?.email case final email?)
+                              Text(
+                                email,
+                                style: offerentlyDashboardTextStyle(
+                                  fontSize: 12,
+                                  color: OfferentlyDashboardColors.muted,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  AuthService().signOut();
-                },
-              ),
-            ],
+                const SizedBox(height: 12),
+                OfferentlyDashboardCard(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  child: Column(
+                    children: [
+                      ListTile(
+                        leading: const Icon(
+                          Icons.receipt_long_outlined,
+                          color: OfferentlyDashboardColors.primary,
+                        ),
+                        title: Text(
+                          'Payment history',
+                          style: offerentlyDashboardTextStyle(
+                            fontWeight: FontWeight.w600,
+                            color: OfferentlyDashboardColors.primary,
+                          ),
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: _openPaymentHistory,
+                      ),
+                      const Divider(height: 1),
+                      ListTile(
+                        leading: const Icon(
+                          Icons.logout,
+                          color: OfferentlyDashboardColors.errorText,
+                        ),
+                        title: Text(
+                          'Sign out',
+                          style: offerentlyDashboardTextStyle(
+                            fontWeight: FontWeight.w600,
+                            color: OfferentlyDashboardColors.errorText,
+                          ),
+                        ),
+                        onTap: () => AuthService().signOut(),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
-      ),
+      ],
     );
   }
 
@@ -1026,113 +1123,127 @@ class _TenantDashboardScreenState extends State<TenantDashboardScreen> {
       );
     }
 
-    return Scaffold(
-      backgroundColor: OfferentlyDashboardColors.background,
-      appBar: AppBar(
-        toolbarHeight: 64,
-        elevation: 0,
-        scrolledUnderElevation: 0,
+    final showMainAppBar =
+        _selectedDashboardNavIndex != 1 && _selectedDashboardNavIndex != 2;
+
+    return PopScope(
+      canPop: _selectedDashboardNavIndex == 0,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _selectedDashboardNavIndex != 0) {
+          setState(() => _selectedDashboardNavIndex = 0);
+        }
+      },
+      child: Scaffold(
         backgroundColor: OfferentlyDashboardColors.background,
-        surfaceTintColor: Colors.transparent,
-        foregroundColor: OfferentlyDashboardColors.primary,
-        titleSpacing: 16,
-        title: Row(
-          children: [
-            const RentlyBrandMark(size: 34, borderRadius: 10),
-            const SizedBox(width: 9),
-            Text(
-              'Rently',
-              style: offerentlyDashboardTextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w700,
-                color: OfferentlyDashboardColors.primary,
-              ),
+        appBar: showMainAppBar
+            ? AppBar(
+                toolbarHeight: 64,
+                elevation: 0,
+                scrolledUnderElevation: 0,
+                backgroundColor: OfferentlyDashboardColors.background,
+                surfaceTintColor: Colors.transparent,
+                foregroundColor: OfferentlyDashboardColors.primary,
+                titleSpacing: 16,
+                title: Row(
+                  children: [
+                    const RentlyBrandMark(size: 34, borderRadius: 10),
+                    const SizedBox(width: 9),
+                    Text(
+                      'Rently',
+                      style: offerentlyDashboardTextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
+                        color: OfferentlyDashboardColors.primary,
+                      ),
+                    ),
+                  ],
+                ),
+                actions: [
+                  PopupMenuButton<String>(
+                    tooltip: 'Account actions',
+                    icon: const Icon(Icons.more_vert),
+                    onSelected: (value) {
+                      if (value == 'profile') {
+                        setState(() => _selectedDashboardNavIndex = 4);
+                      }
+                      if (value == 'payments') _openPaymentHistory();
+                    },
+                    itemBuilder: (context) => const [
+                      PopupMenuItem(value: 'profile', child: Text('Profile')),
+                      PopupMenuItem(
+                        value: 'payments',
+                        child: Text('Payment history'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(width: 8),
+                ],
+              )
+            : null,
+        body: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 220),
+          switchInCurve: Curves.easeOut,
+          switchOutCurve: Curves.easeIn,
+          child: KeyedSubtree(
+            key: ValueKey<int>(_selectedDashboardNavIndex),
+            child: switch (_selectedDashboardNavIndex) {
+              1 => _buildTenantAreaTab(repair: false),
+              2 => _buildTenantAreaTab(repair: true),
+              4 => _buildTenantProfileTab(),
+              _ => _buildHomeTab(),
+            },
+          ),
+        ),
+        bottomNavigationBar: OfferentlyDashboardNavigationBar(
+          selectedIndex: _selectedDashboardNavIndex,
+          items: const [
+            OfferentlyDashboardNavItem(
+              icon: Icons.dashboard_outlined,
+              label: 'Home',
+            ),
+            OfferentlyDashboardNavItem(
+              icon: Icons.receipt_long_outlined,
+              label: 'My Rent',
+            ),
+            OfferentlyDashboardNavItem(
+              icon: Icons.build_outlined,
+              label: 'Repair',
+            ),
+            OfferentlyDashboardNavItem(
+              icon: Icons.receipt_long_outlined,
+              label: 'Documents',
+              enabled: false,
+            ),
+            OfferentlyDashboardNavItem(
+              icon: Icons.person_outline,
+              label: 'Profile',
             ),
           ],
+          onSelected: (index) {
+            if (_selectedDashboardNavIndex == index) return;
+            setState(() {
+              _selectedDashboardNavIndex = index;
+              if (index == 1 || index == 2) {
+                _tenantAreaFuture ??= _loadTenantAreaData();
+              }
+            });
+          },
         ),
-        actions: [
-          PopupMenuButton<String>(
-            tooltip: 'Account actions',
-            icon: const Icon(Icons.more_vert),
-            onSelected: (value) {
-              if (value == 'profile') _showTenantProfile();
-              if (value == 'payments') _openPaymentHistory();
-            },
-            itemBuilder: (context) => const [
-              PopupMenuItem(value: 'profile', child: Text('Profile')),
-              PopupMenuItem(value: 'payments', child: Text('Payment history')),
-            ],
-          ),
-          const SizedBox(width: 8),
-        ],
-      ),
-      body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-        stream: FirebaseFirestore.instance
-            .collection('users')
-            .doc(_uid)
-            .snapshots(),
-        builder: (context, userSnap) {
-          if (userSnap.hasError) {
-            return RentlyErrorState(
-              message: 'Unable to load your account: ${userSnap.error}',
-              onRetry: () => setState(() {}),
-            );
-          }
-          if (userSnap.connectionState == ConnectionState.waiting) {
-            return const RentlyLoadingState(
-              message: 'Loading your tenant account',
-            );
-          }
-
-          final userData = userSnap.data?.data();
-          final leaseIdValue = userData?['activeLeaseId'];
-          final activeLeaseId = leaseIdValue is String ? leaseIdValue : null;
-
-          if (activeLeaseId != null && activeLeaseId.isNotEmpty) {
-            return _buildActiveTenancyCard(activeLeaseId, userData!);
-          }
-
-          return _buildNoTenancyView(userData ?? const <String, dynamic>{});
-        },
-      ),
-      bottomNavigationBar: OfferentlyDashboardNavigationBar(
-        selectedIndex: _selectedDashboardNavIndex,
-        items: const [
-          OfferentlyDashboardNavItem(
-            icon: Icons.dashboard_outlined,
-            label: 'Home',
-          ),
-          OfferentlyDashboardNavItem(
-            icon: Icons.receipt_long_outlined,
-            label: 'My Rent',
-          ),
-          OfferentlyDashboardNavItem(
-            icon: Icons.build_outlined,
-            label: 'Repair',
-          ),
-          OfferentlyDashboardNavItem(
-            icon: Icons.receipt_long_outlined,
-            label: 'Documents',
-            enabled: false,
-          ),
-          OfferentlyDashboardNavItem(
-            icon: Icons.person_outline,
-            label: 'Profile',
-          ),
-        ],
-        onSelected: (index) {
-          if (index == 1) {
-            _openTenantArea(repair: false);
-          } else if (index == 2) {
-            _openTenantArea(repair: true);
-          } else {
-            setState(() => _selectedDashboardNavIndex = index);
-          }
-          if (index == 4) _showTenantProfile();
-        },
       ),
     );
   }
+}
+
+class _TenantAreaViewData {
+  const _TenantAreaViewData({
+    required this.details,
+    required this.phone,
+    required this.contactError,
+  });
+
+  final _TenantLeaseScreenDetails details;
+  final String phone;
+  final String contactError;
 }
 
 class _TenantLeaseScreenDetails {

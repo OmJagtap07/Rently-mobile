@@ -10,7 +10,6 @@ import '../offerently_dashboard_design.dart';
 import '../../services/security_deposit_repository.dart';
 import '../../services/tenant_billing_repository.dart';
 import '../../services/tenant_payment_history_repository.dart';
-import 'tenant_billing_screen.dart';
 import 'tenant_bill_receipt_screen.dart';
 
 class TenantMyRentScreen extends StatefulWidget {
@@ -29,6 +28,7 @@ class TenantMyRentScreen extends StatefulWidget {
     required this.paymentHistoryRepository,
     required this.securityDeposit,
     required this.securityDepositError,
+    this.embedded = false,
     super.key,
   });
 
@@ -46,6 +46,7 @@ class TenantMyRentScreen extends StatefulWidget {
   final TenantPaymentHistoryRepository paymentHistoryRepository;
   final SecurityDepositSummary? securityDeposit;
   final String? securityDepositError;
+  final bool embedded;
 
   @override
   State<TenantMyRentScreen> createState() => _TenantMyRentScreenState();
@@ -200,6 +201,7 @@ class _TenantMyRentScreenState extends State<TenantMyRentScreen> {
     return Scaffold(
       backgroundColor: OfferentlyDashboardColors.background,
       appBar: AppBar(
+        automaticallyImplyLeading: !widget.embedded,
         backgroundColor: OfferentlyDashboardColors.surfaceLow,
         titleSpacing: 20,
         title: Row(
@@ -554,17 +556,6 @@ class _TenantMyRentScreenState extends State<TenantMyRentScreen> {
                         for (final row in rows)
                           _RentHistoryCard(
                             row: row,
-                            onTap: row.bill == null
-                                ? null
-                                : () => Navigator.of(context).push<void>(
-                                    MaterialPageRoute<void>(
-                                      builder: (_) => TenantBillDetailsScreen(
-                                        bill: row.bill!,
-                                        billingRepository:
-                                            widget.billingRepository,
-                                      ),
-                                    ),
-                                  ),
                             onReceipt:
                                 row.status == 'verified' || row.status == 'paid'
                                 ? () => _openReceipt(row)
@@ -741,14 +732,9 @@ List<_RentHistoryRow> _historyRows(
 }
 
 class _RentHistoryCard extends StatelessWidget {
-  const _RentHistoryCard({
-    required this.row,
-    required this.onTap,
-    this.onReceipt,
-  });
+  const _RentHistoryCard({required this.row, this.onReceipt});
 
   final _RentHistoryRow row;
-  final VoidCallback? onTap;
   final VoidCallback? onReceipt;
 
   @override
@@ -770,110 +756,98 @@ class _RentHistoryCard extends StatelessWidget {
         ),
       ),
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          _monthLabel(row.billingMonth),
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w700,
-                            color: OfferentlyDashboardColors.text,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        if (rejected &&
-                            row.rejectionReason?.isNotEmpty == true) ...[
-                          Text(
-                            row.rejectionReason!,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: statusStyle.foreground,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                        ],
-                        Text(
-                          [
-                            if (rejected &&
-                                row.rejectionReason?.isNotEmpty == true)
-                              row.dateLabel,
-                            if (!rejected ||
-                                row.rejectionReason?.isNotEmpty != true)
-                              row.dateLabel,
-                            if (row.transactionRef.isNotEmpty)
-                              'UTR ${row.transactionRef}',
-                          ].join(' · '),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: OfferentlyDashboardColors.muted,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        formatIndianRupeesFromPaise(row.amountPaise),
-                        style: theme.textTheme.labelLarge?.copyWith(
+                        _monthLabel(row.billingMonth),
+                        style: theme.textTheme.titleMedium?.copyWith(
                           fontWeight: FontWeight.w700,
                           color: OfferentlyDashboardColors.text,
                         ),
                       ),
-                      const SizedBox(height: 6),
-                      _RentStatusBadge(
-                        label: row.statusLabel,
-                        style: statusStyle,
-                      ),
-                      if (onTap != null) ...[
-                        const SizedBox(height: 4),
-                        Icon(
-                          Icons.chevron_right,
-                          size: 20,
+                      const SizedBox(height: 4),
+                      if (rejected &&
+                          row.rejectionReason?.isNotEmpty == true) ...[
+                        Text(
+                          row.rejectionReason!,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: statusStyle.foreground,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                      ],
+                      Text(
+                        [
+                          if (rejected &&
+                              row.rejectionReason?.isNotEmpty == true)
+                            row.dateLabel,
+                          if (!rejected ||
+                              row.rejectionReason?.isNotEmpty != true)
+                            row.dateLabel,
+                          if (row.transactionRef.isNotEmpty)
+                            'UTR ${row.transactionRef}',
+                        ].join(' · '),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
                           color: OfferentlyDashboardColors.muted,
                         ),
-                      ],
+                      ),
                     ],
                   ),
-                ],
-              ),
-              if (onReceipt != null) ...[
-                Padding(
-                  padding: const EdgeInsets.only(top: 12, bottom: 10),
-                  child: Divider(
-                    height: 1,
-                    color: OfferentlyDashboardColors.outlineVariant.withValues(
-                      alpha: 0.4,
-                    ),
-                  ),
                 ),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: OutlinedButton.icon(
-                    key: Key('tenant-rent-receipt-${row.billingMonth}'),
-                    onPressed: onReceipt,
-                    icon: const Icon(Icons.receipt_long_outlined, size: 17),
-                    label: const Text('View receipt'),
-                    style: _contactButtonStyle(theme),
-                  ),
+                const SizedBox(width: 8),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      formatIndianRupeesFromPaise(row.amountPaise),
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: OfferentlyDashboardColors.text,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    _RentStatusBadge(
+                      label: row.statusLabel,
+                      style: statusStyle,
+                    ),
+                  ],
                 ),
               ],
+            ),
+            if (onReceipt != null) ...[
+              Padding(
+                padding: const EdgeInsets.only(top: 12, bottom: 10),
+                child: Divider(
+                  height: 1,
+                  color: OfferentlyDashboardColors.outlineVariant.withValues(
+                    alpha: 0.4,
+                  ),
+                ),
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: OutlinedButton.icon(
+                  key: Key('tenant-rent-receipt-${row.billingMonth}'),
+                  onPressed: onReceipt,
+                  icon: const Icon(Icons.receipt_long_outlined, size: 17),
+                  label: const Text('View receipt'),
+                  style: _contactButtonStyle(theme),
+                ),
+              ),
             ],
-          ),
+          ],
         ),
       ),
     );

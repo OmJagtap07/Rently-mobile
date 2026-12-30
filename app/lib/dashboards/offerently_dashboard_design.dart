@@ -119,6 +119,10 @@ class OfferentlyDashboardNavigationBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final safeIndex = items.isEmpty
+        ? 0
+        : selectedIndex.clamp(0, items.length - 1);
+
     return Container(
       decoration: const BoxDecoration(
         color: OfferentlyDashboardColors.background,
@@ -134,19 +138,45 @@ class OfferentlyDashboardNavigationBar extends StatelessWidget {
         top: false,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-          child: Row(
-            children: [
-              for (var index = 0; index < items.length; index++)
-                Expanded(
-                  child: _DashboardNavigationItem(
-                    item: items[index],
-                    selected: index == selectedIndex,
-                    onTap: items[index].enabled
-                        ? () => onSelected(index)
-                        : null,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final itemWidth = items.isEmpty
+                  ? 0.0
+                  : constraints.maxWidth / items.length;
+              return Stack(
+                children: [
+                  if (items.isNotEmpty)
+                    AnimatedPositioned(
+                      duration: const Duration(milliseconds: 280),
+                      curve: Curves.easeOutCubic,
+                      left: safeIndex * itemWidth,
+                      top: 0,
+                      bottom: 0,
+                      width: itemWidth,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: OfferentlyDashboardColors.primaryContainer,
+                          borderRadius: BorderRadius.circular(32),
+                        ),
+                      ),
+                    ),
+                  Row(
+                    children: [
+                      for (var index = 0; index < items.length; index++)
+                        Expanded(
+                          child: _DashboardNavigationItem(
+                            item: items[index],
+                            selected: index == safeIndex,
+                            onTap: items[index].enabled
+                                ? () => onSelected(index)
+                                : null,
+                          ),
+                        ),
+                    ],
                   ),
-                ),
-            ],
+                ],
+              );
+            },
           ),
         ),
       ),
@@ -167,12 +197,15 @@ class _DashboardNavigationItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final foreground = selected
+    final targetForeground = selected
         ? OfferentlyDashboardColors.surface
-        : OfferentlyDashboardColors.muted;
+        : item.enabled
+        ? OfferentlyDashboardColors.muted
+        : OfferentlyDashboardColors.outlineVariant;
     return Semantics(
       button: true,
       selected: selected,
+      enabled: item.enabled,
       label: item.label,
       child: InkWell(
         borderRadius: BorderRadius.circular(32),
@@ -180,30 +213,37 @@ class _DashboardNavigationItem extends StatelessWidget {
         child: Container(
           constraints: const BoxConstraints(minHeight: 48),
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
-          decoration: BoxDecoration(
-            color: selected
-                ? OfferentlyDashboardColors.primaryContainer
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(32),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(item.icon, size: 21, color: foreground),
-              const SizedBox(height: 2),
-              Text(
-                item.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontFamily: 'monospace',
-                  fontSize: 10,
-                  height: 1.15,
-                  color: foreground,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                ),
-              ),
-            ],
+          child: TweenAnimationBuilder<Color?>(
+            tween: ColorTween(end: targetForeground),
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOut,
+            builder: (context, foreground, _) {
+              final resolvedColor = foreground ?? targetForeground;
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  AnimatedScale(
+                    scale: selected ? 1.06 : 1.0,
+                    duration: const Duration(milliseconds: 220),
+                    curve: Curves.easeOutCubic,
+                    child: Icon(item.icon, size: 21, color: resolvedColor),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    item.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 10,
+                      height: 1.15,
+                      color: resolvedColor,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
         ),
       ),
